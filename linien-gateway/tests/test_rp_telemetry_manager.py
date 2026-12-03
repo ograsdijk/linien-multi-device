@@ -53,6 +53,20 @@ async def _no_version(*_args, **_kwargs):
     return None
 
 
+def poll(manager):
+    """One poll cycle, then wait for the status publishes it started.
+
+    `_publish` hands each publish to a worker thread and does not wait for it
+    (fire-and-forget, so the poll loop never blocks), so `asyncio.run` can
+    return before the publisher ran. Tests that count publishes wait here.
+    """
+    asyncio.run(manager.poll_once())
+    executor = manager._publish_executor
+    if executor is not None:
+        executor.shutdown(wait=True)
+        manager._publish_executor = None
+
+
 # --- caching / state ----------------------------------------------------
 
 
@@ -63,7 +77,7 @@ def test_successful_poll_caches_the_temperature():
         read_fn=reading_fn(rpt.TelemetryReading(rpt.STATE_RUNNING, temperature_c=57.3)),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     fields = manager.status_fields("dev-1")
     assert fields["rp_temperature_c"] == 57.3
@@ -87,9 +101,9 @@ def test_unchanged_reading_does_not_republish():
         read_fn=reading_fn(rpt.TelemetryReading(rpt.STATE_RUNNING, temperature_c=57.30)),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
+    poll(manager)
+    poll(manager)
+    poll(manager)
     # Rounded to 0.1 C, so a settled board publishes once, not once per cycle.
     assert published == ["dev-1"]
 
@@ -103,8 +117,8 @@ def test_temperature_change_republishes():
     manager, _saved, published, _logs = make_manager(
         [device], read_fn=reading_fn(*readings), version_fn=_no_version
     )
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
+    poll(manager)
+    poll(manager)
     assert published == ["dev-1", "dev-1"]
 
 
@@ -116,7 +130,7 @@ def test_stale_detection_hides_an_old_reading():
         version_fn=_no_version,
         stale_after_s=90.0,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert manager.status_fields("dev-1")["rp_telemetry"]["state"] == rpt.STATE_RUNNING
 
     entry = manager._entry("dev-1")
@@ -140,7 +154,7 @@ def test_refused_connection_on_an_uninstalled_board_reads_not_installed():
         ),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert manager.status_fields("dev-1")["rp_telemetry"]["state"] == (
         rpt.STATE_NOT_INSTALLED
     )
@@ -157,7 +171,7 @@ def test_refused_connection_on_an_installed_board_reads_stopped():
         ),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
     telemetry = manager.status_fields("dev-1")["rp_telemetry"]
     assert telemetry["state"] == rpt.STATE_STOPPED
     assert telemetry["installed"] is True
@@ -176,9 +190,9 @@ def test_version_is_only_requested_once_per_daemon_lifetime():
         read_fn=reading_fn(rpt.TelemetryReading(rpt.STATE_RUNNING, temperature_c=50.0)),
         version_fn=version_fn,
     )
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
+    poll(manager)
+    poll(manager)
+    poll(manager)
     assert calls == ["10.0.0.1"]
     assert manager.status_fields("dev-1")["rp_telemetry"]["version"] == "1.0.0"
 
@@ -204,7 +218,7 @@ def test_installed_board_is_still_asked_for_its_running_version():
         read_fn=reading_fn(rpt.TelemetryReading(rpt.STATE_RUNNING, temperature_c=50.0)),
         version_fn=version_fn,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     assert calls == ["10.0.0.1"]
     telemetry = manager.status_fields("dev-1")["rp_telemetry"]
@@ -232,7 +246,7 @@ def test_version_is_re_probed_after_the_daemon_goes_away():
 
     manager, *_ = make_manager([device], read_fn=read_fn, version_fn=version_fn)
     for _ in range(3):
-        asyncio.run(manager.poll_once())
+        poll(manager)
 
     # Whatever came back may be a different build, so it is asked again.
     assert len(calls) == 2
@@ -258,7 +272,7 @@ def test_a_daemon_that_cannot_answer_version_is_not_re_asked_every_cycle():
         version_fn=version_fn,
     )
     for _ in range(8):
-        asyncio.run(manager.poll_once())
+        poll(manager)
     assert len(calls) == rpt.VERSION_PROBE_ATTEMPTS
 
 
@@ -282,7 +296,7 @@ def test_one_dropped_version_request_does_not_silence_the_probe():
         version_fn=version_fn,
     )
     for _ in range(4):
-        asyncio.run(manager.poll_once())
+        poll(manager)
 
     # Asked again after the blip, got the real version, then stopped asking.
     # That version is what drives `update_available` on an installed board.
@@ -310,7 +324,7 @@ def test_poll_loop_never_writes_to_the_device_store():
         version_fn=version_fn,
     )
     for _ in range(3):
-        asyncio.run(manager.poll_once())
+        poll(manager)
 
     assert saved == [], "the poll loop must not persist devices"
     assert device.parameters == before, "the poll loop must not mutate the device"
@@ -381,7 +395,7 @@ def test_update_available_when_the_board_runs_an_older_build():
         read_fn=reading_fn(rpt.TelemetryReading(rpt.STATE_RUNNING, temperature_c=50.0)),
         version_fn=version_fn,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
     telemetry = manager.status_fields("dev-1")["rp_telemetry"]
     assert telemetry["update_available"] is True
     assert telemetry["bundled_version"] == rpt.BUNDLED_VERSION
@@ -403,7 +417,7 @@ def test_sustained_loss_is_logged_once_then_recovery_is_logged():
         [device], read_fn=read_fn, version_fn=_no_version
     )
     for _ in range(6):
-        asyncio.run(manager.poll_once())
+        poll(manager)
 
     unavailable = [e for e in logs if e["code"] == "rp_telemetry_unavailable"]
     recovered = [e for e in logs if e["code"] == "rp_telemetry_recovered"]
@@ -423,7 +437,7 @@ def test_one_unreachable_device_does_not_block_the_others():
     manager, *_ = make_manager([devices[0], devices[1]], read_fn=read_fn, version_fn=_no_version)
 
     started = time.monotonic()
-    asyncio.run(manager.poll_once())
+    poll(manager)
     elapsed = time.monotonic() - started
 
     # Concurrent, so the whole cycle costs about one slow device, not the sum.
@@ -441,7 +455,7 @@ def test_a_raising_read_does_not_break_the_cycle():
         return rpt.TelemetryReading(rpt.STATE_RUNNING, temperature_c=44.0)
 
     manager, *_ = make_manager(devices, read_fn=read_fn, version_fn=_no_version)
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert manager.status_fields("ok")["rp_temperature_c"] == 44.0
 
 
@@ -452,7 +466,7 @@ def test_forget_drops_the_cache_entry():
         read_fn=reading_fn(rpt.TelemetryReading(rpt.STATE_RUNNING, temperature_c=50.0)),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
     manager.forget("dev-1")
     assert manager.status_fields("dev-1")["rp_temperature_c"] is None
 
@@ -637,7 +651,7 @@ def test_credentials_are_snapshotted_off_the_event_loop():
 
     # Subsequent cycles must not touch the netref again at all.
     read_threads.clear()
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert read_threads == []
 
 
@@ -658,7 +672,7 @@ def test_a_dead_netref_does_not_break_other_devices():
     )
     manager.set_influx_credentials("healthy", FakeCredentials())
 
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     # The healthy device still got its point.
     assert len(writer.calls) == 1
@@ -687,7 +701,7 @@ def test_temperature_is_written_to_the_configured_measurement():
         influx_writer=writer,
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     assert len(writer.calls) == 1
     destination, lines = writer.calls[0]
@@ -707,7 +721,7 @@ def test_no_influx_write_without_credentials():
         version_fn=_no_version,
         influx_writer=writer,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert writer.calls == []
 
 
@@ -721,7 +735,7 @@ def test_no_influx_write_when_device_logging_is_disabled():
         influx_writer=writer,
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert writer.calls == []
 
 
@@ -735,9 +749,9 @@ def test_failed_influx_write_does_not_break_telemetry():
         influx_writer=writer,
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
+    poll(manager)
+    poll(manager)
+    poll(manager)
 
     # Telemetry itself is unaffected...
     assert manager.status_fields("dev-1")["rp_temperature_c"] == 50.0
@@ -757,9 +771,9 @@ def test_influx_recovery_is_reported():
         influx_writer=writer,
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
-    asyncio.run(manager.poll_once())
+    poll(manager)
     writer.error = None
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert any(
         e["code"] == "rp_telemetry_influx_write_recovered" for e in logs
     )
@@ -776,7 +790,7 @@ def test_devices_sharing_a_destination_are_batched_into_one_request():
     )
     manager.set_influx_credentials("a", FakeCredentials())
     manager.set_influx_credentials("b", FakeCredentials())
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     assert len(writer.calls) == 1
     assert len(writer.calls[0][1]) == 2
@@ -799,7 +813,7 @@ def test_credentials_are_fetched_at_most_once_per_retry_window():
         credentials_fetcher=fetcher,
     )
     for _ in range(4):
-        asyncio.run(manager.poll_once())
+        poll(manager)
     assert calls == ["dev-1"]
 
 
@@ -1662,7 +1676,7 @@ def test_service_status_does_not_suppress_the_live_version_probe():
     assert manager._entry("dev-1").version == "1.0.0"
 
     # The next poll still asks the live daemon, and that answer wins.
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     assert probes == ["10.0.0.1"]
     telemetry = manager.status_fields("dev-1")["rp_telemetry"]
@@ -1990,7 +2004,7 @@ def test_unusable_cached_credentials_are_refetched():
     manager.set_influx_credentials("dev-1", Blank())
 
     # Still inside the retry window: unusable, but not hammered either.
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert fetched == []
     assert writer.calls == []
 
@@ -1999,7 +2013,7 @@ def test_unusable_cached_credentials_are_refetched():
     manager._entry("dev-1").influx_credentials_checked_at = (
         time.time() - rpt.INFLUX_CREDENTIAL_RETRY_S - 1
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     assert fetched == ["dev-1"]
     assert len(writer.calls) == 1
@@ -2016,7 +2030,7 @@ def test_rejected_credentials_are_dropped_so_the_next_cycle_refetches():
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
 
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     # A rotated token stays rejected forever if the bad value is kept.
     assert manager.get_influx_credentials("dev-1") is None
@@ -2042,7 +2056,7 @@ def test_rejected_credentials_still_honour_the_retry_window():
     manager.set_influx_credentials("dev-1", FakeCredentials())
 
     for _ in range(4):
-        asyncio.run(manager.poll_once())
+        poll(manager)
 
     # The bad value is dropped, but not re-fetched on every single cycle.
     assert manager.get_influx_credentials("dev-1") is None
@@ -2068,7 +2082,7 @@ def test_points_carry_no_tags():
     for device in devices:
         manager.set_influx_credentials(device.key, FakeCredentials())
 
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     lines = writer.calls[0][1]
     assert len(lines) == 2
@@ -2128,7 +2142,7 @@ def test_a_plain_write_failure_keeps_the_credentials():
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
 
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     assert manager.get_influx_credentials("dev-1") is not None
 
@@ -2224,7 +2238,7 @@ def test_status_fields_ship_an_age_not_just_a_sample_time():
         version_fn=_no_version,
         stale_after_s=90.0,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     fields = manager.status_fields("dev-1")
 
@@ -2277,7 +2291,7 @@ def test_host_metrics_reach_the_status_payload():
         ),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     metrics = manager.status_fields("dev-1")["rp_metrics"]
     assert metrics["vccaux_v"] == 1.802
@@ -2298,7 +2312,7 @@ def test_a_daemon_that_reports_no_metrics_sends_none():
         read_fn=reading_fn(rpt.TelemetryReading(rpt.STATE_RUNNING, temperature_c=57.3)),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     assert manager.status_fields("dev-1")["rp_metrics"] is None
 
@@ -2314,7 +2328,7 @@ def test_metrics_leave_with_the_state_that_vouched_for_them():
         version_fn=_no_version,
         stale_after_s=90.0,
     )
-    asyncio.run(manager.poll_once())
+    poll(manager)
     assert manager.status_fields("dev-1")["rp_metrics"] is not None
 
     manager._entry("dev-1").sampled_at = time.time() - 120.0
@@ -2336,8 +2350,8 @@ def test_a_failed_poll_drops_the_cached_metrics():
         ),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
+    poll(manager)
+    poll(manager)
 
     assert manager._entry("dev-1").metrics.is_empty()
 
@@ -2357,7 +2371,7 @@ def test_ordinary_cpu_jitter_does_not_republish():
         version_fn=_no_version,
     )
     for _ in range(3):
-        asyncio.run(manager.poll_once())
+        poll(manager)
 
     assert published == ["dev-1"]
 
@@ -2369,8 +2383,8 @@ def test_a_board_that_actually_gets_busy_republishes():
         read_fn=reading_fn(_running(cpu_percent=3.0), _running(cpu_percent=85.0)),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
+    poll(manager)
+    poll(manager)
 
     assert published == ["dev-1", "dev-1"]
 
@@ -2385,8 +2399,8 @@ def test_memory_filling_up_republishes():
         ),
         version_fn=_no_version,
     )
-    asyncio.run(manager.poll_once())
-    asyncio.run(manager.poll_once())
+    poll(manager)
+    poll(manager)
 
     assert published == ["dev-1", "dev-1"]
 
@@ -2414,7 +2428,7 @@ def test_host_metrics_are_written_to_influx_with_the_temperature():
         influx_writer=writer,
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     (_destination, lines) = writer.calls[0]
     assert len(lines) == 1
@@ -2444,7 +2458,7 @@ def test_a_metric_the_board_did_not_report_is_absent_not_zero():
         influx_writer=writer,
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     line = writer.calls[0][1][0]
     assert "rp_cpu_percent=12.5" in line
@@ -2464,7 +2478,7 @@ def test_an_older_daemon_reports_no_rail_voltage_anywhere():
         influx_writer=writer,
     )
     manager.set_influx_credentials("dev-1", FakeCredentials())
-    asyncio.run(manager.poll_once())
+    poll(manager)
 
     fields = manager.status_fields("dev-1")
     assert fields["rp_telemetry"]["state"] == rpt.STATE_RUNNING
@@ -2497,7 +2511,7 @@ def _published_after(*voltages):
         [device], read_fn=reading_fn(*readings), version_fn=_no_version
     )
     for _ in voltages:
-        asyncio.run(manager.poll_once())
+        poll(manager)
     return published
 
 
