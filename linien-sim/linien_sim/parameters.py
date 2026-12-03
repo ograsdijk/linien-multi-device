@@ -70,7 +70,9 @@ class _RemoteListener:
 
 
 class SimParameters:
-    def __init__(self) -> None:
+    def __init__(self, *, fast_b_mux: bool = False) -> None:
+        """`fast_b_mux=True` simulates a 2f server (linien-server 2.1.0+2f): chain B
+        can read FAST IN 1 (`fast_b_input`). A stock server has neither parameter."""
         self._changed_parameters_queue: dict[str, list[tuple[str, Any]]] = {}
         self._remote_listener_callbacks: dict[str, dict[str, _RemoteListener]] = {}
         self._lock = threading.RLock()
@@ -146,8 +148,14 @@ class SimParameters:
             min_=1, max_=15, start=1, restorable=True, loggable=True
         )
         self.demodulation_multiplier_b = Parameter(
-            min_=1, max_=15, start=1, restorable=True, loggable=True
+            # 0 (DC: pass the input level) only exists on 2f servers.
+            min_=0 if fast_b_mux else 1, max_=15, start=1, restorable=True, loggable=True
         )
+        if fast_b_mux:
+            self.fast_b_input = Parameter(
+                min_=0, max_=1, start=0, restorable=True, loggable=True
+            )
+            self.fast_b_input_supported = Parameter(start=True)
         self.offset_a = Parameter(
             min_=-8191, max_=8191, start=0, restorable=True, loggable=True
         )

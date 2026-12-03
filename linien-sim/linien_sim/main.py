@@ -231,6 +231,11 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--linewidth-v", type=float, default=None)
     parser.add_argument("--fsr-hz", type=float, default=None)
     parser.add_argument("--jitter-v", type=float, default=None)
+    parser.add_argument(
+        "--fast-b-mux",
+        action="store_true",
+        help="Simulate a 2f server (linien-server 2.1.0+2f): chain B can read FAST IN 1.",
+    )
     return parser
 
 
@@ -248,6 +253,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         linewidth_v=args.linewidth_v,
         fsr_hz=args.fsr_hz,
         jitter_v=args.jitter_v,
+        fast_b_mux=args.fast_b_mux,
     )
     service.start()
 

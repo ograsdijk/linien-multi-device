@@ -53,6 +53,16 @@ class SimulatorStatus:
     detuning_jitter_v: float
 
 
+def _chain_b_on_fast_in_1(params: Any) -> bool:
+    """2f server with chain B on FAST IN 1 (never in dual-channel mode)."""
+    fast_b_input = getattr(params, "fast_b_input", None)
+    return (
+        fast_b_input is not None
+        and int(fast_b_input.value) == 1
+        and not bool(params.dual_channel.value)
+    )
+
+
 class VirtualPdhModel:
     def __init__(self, seed: int = 0) -> None:
         self.rng = np.random.default_rng(seed)
@@ -764,6 +774,13 @@ class VirtualPdhModel:
             noise_b = np.asarray(self._electronics_noise(size=N_POINTS), dtype=float)
             plot_data["error_signal_2"] = _to_adc(error_b + noise_b)
             plot_data["error_signal_2_quadrature"] = _to_adc(quad_b + noise_b)
+        elif _chain_b_on_fast_in_1(params):
+            sig_b, quad_b = self._chain_b_fast_in_1(
+                detuning, params, modulation_hz=modulation_hz, modulation_vpp=modulation_vpp
+            )
+            noise_b = np.asarray(self._electronics_noise(size=N_POINTS), dtype=float)
+            plot_data["secondary_demod_signal"] = _to_adc(sig_b + noise_b)
+            plot_data["secondary_demod_signal_quadrature"] = _to_adc(quad_b + noise_b)
         else:
             monitor = self._monitor_signal(
                 detuning,
@@ -827,7 +844,17 @@ class VirtualPdhModel:
             "error_signal": _to_adc(error_series),
             "control_signal": _to_adc(control_series),
         }
-        if not bool(params.dual_channel.value):
+        if _chain_b_on_fast_in_1(params):
+            sig_b, quad_b = self._chain_b_fast_in_1(
+                detuning_series,
+                params,
+                modulation_hz=modulation_hz,
+                modulation_vpp=modulation_vpp,
+            )
+            noise_b = np.asarray(self._electronics_noise(size=n), dtype=float)
+            data["secondary_demod_signal"] = _to_adc(sig_b + noise_b)
+            data["secondary_demod_signal_quadrature"] = _to_adc(quad_b + noise_b)
+        elif not bool(params.dual_channel.value):
             monitor_series = self._monitor_signal(
                 detuning_series,
                 modulation_hz=modulation_hz,
@@ -840,6 +867,45 @@ class VirtualPdhModel:
         if bool(params.pid_on_slow_enabled.value):
             data["slow_control_signal"] = float(np.mean(control_series) * ADC_SCALE)
         return data
+
+    def _chain_b_fast_in_1(
+        self,
+        detuning_v: np.ndarray,
+        params: Any,
+        *,
+        modulation_hz: float,
+        modulation_vpp: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Chain B demodulating FAST IN 1 (2f server): the photodiode chain A sees.
+
+        Multiplier 0 (DC) passes the photodiode level, scaled by cos/sin of the
+        demodulation phase as the gateware's multiplier-0 demodulator does; the
+        monitor model stands in for that level. Higher multipliers use the same
+        harmonic approximation as dual-channel chain B."""
+        multiplier = int(params.demodulation_multiplier_b.value)
+        phase_deg = float(params.demodulation_phase_b.value)
+        if multiplier == 0:
+            level = self._monitor_signal(
+                detuning_v, modulation_hz=modulation_hz, modulation_vpp=modulation_vpp
+            )
+            phase = math.radians(phase_deg)
+            return (
+                self._apply_invert_and_offset(
+                    level * math.cos(phase),
+                    invert=bool(params.invert_b.value),
+                    offset_bits=float(params.offset_b.value),
+                ),
+                level * math.sin(phase),
+            )
+        return self._channel_error_and_quadrature(
+            detuning_v,
+            modulation_hz=modulation_hz,
+            modulation_vpp=modulation_vpp,
+            demod_phase_deg=phase_deg,
+            demod_multiplier=float(multiplier),
+            invert=bool(params.invert_b.value),
+            offset_bits=float(params.offset_b.value),
+        )
 
     def build_plot(self, params: Any) -> dict[str, np.ndarray | float]:
         if bool(params.lock.value):

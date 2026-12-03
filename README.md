@@ -27,6 +27,10 @@ Linien laser-lock devices from one interface.
     locked, independent of the lock indicator (so disabling the indicator does not hide
     the control-voltage readout used for orchestration / recentering),
   - auto-relock controller with configurable trigger / verify / cooldown behavior.
+- 2f boards (linien-server `2.1.0+2f`, see the `ograsdijk/linien` fork): a switch to
+  let chain B demodulate FAST IN 1 (e.g. at 2f) next to the error signal, or pass its
+  DC level, which the gateway treats as the monitor signal (lock indicator,
+  auto-lock level check, monitor history). Hidden on stock boards.
 - Broadband PSD (power-spectral-density) noise-spectrum acquisition: a server-side
   measurement on locked devices, streamed live to a viewer and tailable over REST.
 - Connection-drop diagnosis: when a device drops, the gateway probes it out-of-band
