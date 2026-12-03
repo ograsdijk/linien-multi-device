@@ -218,6 +218,7 @@ export const OverviewPlotPanel = forwardRef<
       error_signal_1: false,
       error_signal_2: false,
       monitor_signal: false,
+      chain_b_signal: false,
       signal_strength_a_upper: false,
       signal_strength_a_lower: false,
       signal_strength_b_upper: false,
@@ -228,11 +229,13 @@ export const OverviewPlotPanel = forwardRef<
       desiredVisibility.control_signal = true;
       desiredVisibility.control_signal_history = true;
       desiredVisibility.monitor_signal_history = true;
+      desiredVisibility.chain_b_signal = true;
     } else {
       desiredVisibility.combined_error = !dual;
       desiredVisibility.error_signal_1 = dual;
       desiredVisibility.error_signal_2 = dual;
       desiredVisibility.monitor_signal = true;
+      desiredVisibility.chain_b_signal = true;
       desiredVisibility.signal_strength_a_upper = true;
       desiredVisibility.signal_strength_a_lower = true;
       desiredVisibility.signal_strength_b_upper = true;

@@ -27,6 +27,9 @@ type GeneralPanelProps = {
 
 export const GeneralPanel = memo(function GeneralPanel({ params, onSetParam }: GeneralPanelProps) {
   const dual = Boolean(params.dual_channel);
+  // 2f gateware only (linien-server 2.1.0+2f): chain B can read FAST IN 1.
+  const fastBSupported = Boolean(params.fast_b_input_supported);
+  const fastBInput = Number(params.fast_b_input ?? 0) === 1;
   const pidOnly = Boolean(params.pid_only_mode);
   const rawChannelMix = typeof params.channel_mixing === 'number' ? params.channel_mixing : 0;
   const channelMix = Math.max(-128, Math.min(127, Math.round(rawChannelMix)));
@@ -43,6 +46,19 @@ export const GeneralPanel = memo(function GeneralPanel({ params, onSetParam }: G
         checked={dual}
         onChange={(event) => onSetParam('dual_channel', event.currentTarget.checked, true)}
       />
+      {fastBSupported && (
+        <Switch
+          label="Chain B reads FAST IN 1 (2f or DC level)"
+          description={
+            dual
+              ? 'Not available in dual-channel mode.'
+              : 'Chain B demodulates the same input as chain A (e.g. at 2f, or DC for the photodiode level) without adding to the error signal.'
+          }
+          checked={fastBInput}
+          disabled={dual}
+          onChange={(event) => onSetParam('fast_b_input', event.currentTarget.checked ? 1 : 0, true)}
+        />
+      )}
       <div>
         <Text size="sm" fw={500} mb={6}>
           Channel mixing

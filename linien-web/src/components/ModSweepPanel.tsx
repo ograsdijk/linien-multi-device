@@ -12,6 +12,12 @@ const DEMOD_MULTIPLIER_OPTIONS = [1, 2, 3, 4, 5].map((value) => ({
   value: String(value),
   label: `${value}f`,
 }));
+// Chain B on FAST IN 1 (2f server) can also pass the input level: multiplier 0 with
+// phase 0. The gateway shows it as the monitor.
+const DEMOD_MULTIPLIER_OPTIONS_WITH_DC = [
+  { value: '0', label: 'DC (input level)' },
+  ...DEMOD_MULTIPLIER_OPTIONS,
+];
 
 const FILTER_TYPE_OPTIONS = [
   { value: '0', label: 'Low pass' },
@@ -38,6 +44,9 @@ export const ModSweepPanel = memo(function ModSweepPanel({ params, onSetParam }:
     : 0;
   const pidOnly = Boolean(params.pid_only_mode);
   const dualChannel = Boolean(params.dual_channel);
+  // Chain B reads FAST IN 1 (2f server, outside dual-channel mode).
+  const fastBInput = !dualChannel && Number(params.fast_b_input ?? 0) === 1;
+  const chainBActive = dualChannel || fastBInput;
   const modulationEnabled = modulationFreq > 0 && !pidOnly;
 
   const renderDemodChannel = (channel: 'a' | 'b', enabled: boolean) => {
@@ -60,18 +69,28 @@ export const ModSweepPanel = memo(function ModSweepPanel({ params, onSetParam }:
       <Stack gap="xs">
         {!enabled && (
           <Text size="xs" c="dimmed">
-            Enable dual channel to edit this channel.
+            Enable dual channel (or, on 2f gateware, chain B on FAST IN 1) to edit this
+            channel.
           </Text>
         )}
         <Select
           label="Demodulation frequency"
-          data={DEMOD_MULTIPLIER_OPTIONS}
+          data={
+            channel === 'b' && fastBInput
+              ? DEMOD_MULTIPLIER_OPTIONS_WITH_DC
+              : DEMOD_MULTIPLIER_OPTIONS
+          }
           value={String(multiplier)}
           onChange={(value) => {
             if (value == null) return;
             onSetParam(`demodulation_multiplier${suffix}`, Number(value), true);
           }}
           disabled={channelDisabled}
+          description={
+            channel === 'b' && fastBInput && multiplier === 0
+              ? 'DC passes the input level scaled by cos(phase): keep the phase at 0.'
+              : undefined
+          }
         />
         <DeferredNumberInput
           label="Demodulation phase (deg)"
@@ -218,13 +237,15 @@ export const ModSweepPanel = memo(function ModSweepPanel({ params, onSetParam }:
       <Tabs defaultValue="a" variant="outline">
         <Tabs.List>
           <Tabs.Tab value="a">Demod A</Tabs.Tab>
-          <Tabs.Tab value="b" disabled={!dualChannel}>Demod B</Tabs.Tab>
+          <Tabs.Tab value="b" disabled={!chainBActive}>
+            {fastBInput ? 'Demod B (FAST IN 1)' : 'Demod B'}
+          </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="a" pt="xs">
           {renderDemodChannel('a', true)}
         </Tabs.Panel>
         <Tabs.Panel value="b" pt="xs">
-          {renderDemodChannel('b', dualChannel)}
+          {renderDemodChannel('b', chainBActive)}
         </Tabs.Panel>
       </Tabs>
     </Stack>

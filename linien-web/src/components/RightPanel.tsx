@@ -25,12 +25,13 @@ import { OptimizationPanel } from './OptimizationPanel';
 // inputs. Keep in sync with the `params.X` reads in each panel.
 const GENERAL_KEYS = [
   'dual_channel', 'pid_only_mode', 'channel_mixing', 'mod_channel',
+  'fast_b_input', 'fast_b_input_supported',
   'control_channel', 'sweep_channel', 'pid_on_slow_enabled',
   'slow_control_channel', 'polarity_fast_out1', 'polarity_fast_out2',
   'polarity_analog_out0', 'analog_out_1', 'analog_out_2', 'analog_out_3',
 ] as const;
 const MODSWEEP_KEYS = [
-  'dual_channel', 'pid_only_mode', 'modulation_amplitude',
+  'dual_channel', 'pid_only_mode', 'modulation_amplitude', 'fast_b_input',
   'modulation_frequency', 'sweep_speed',
   // Per-channel demod params read via bracket notation (suffix _a/_b).
   'demodulation_multiplier_a', 'demodulation_multiplier_b',

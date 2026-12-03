@@ -70,6 +70,8 @@ const decodeBinaryPlotFrame = (buf: ArrayBuffer): unknown => {
     type: 'plot_frame',
     lock: Boolean(header.lock),
     dual_channel: Boolean(header.dual_channel),
+    chain_b_multiplier:
+      typeof header.chain_b_multiplier === 'number' ? header.chain_b_multiplier : null,
     series,
     signal_power: header.signal_power ?? { channel1: null, channel2: null },
     stats: header.stats ?? { error_std: null, control_std: null },

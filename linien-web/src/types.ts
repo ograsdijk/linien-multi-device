@@ -236,6 +236,9 @@ export type PlotFrame = {
   type: 'plot_frame';
   lock: boolean;
   dual_channel: boolean;
+  // Chain B's demodulation multiplier when it reads FAST IN 1 on a 2f server
+  // (0 = DC, shown as the monitor); null/absent with stock routing.
+  chain_b_multiplier?: number | null;
   // Series values may arrive as Array<number | null> (JSON path, with
   // nulls for missing samples) or Float32Array (binary path, with
   // NaN for missing samples). PlotPanel/OverviewPlotPanel's

@@ -44,6 +44,8 @@ export const SERIES_KEYS = [
   'error_signal_1',
   'error_signal_2',
   'monitor_signal',
+  // Chain B demodulating FAST IN 1 at 1f..5f on a 2f server (gateway chain_b.py).
+  'chain_b_signal',
   'signal_strength_a_upper',
   'signal_strength_a_lower',
   'signal_strength_b_upper',
@@ -61,6 +63,7 @@ export const LABELS: Record<SeriesKey, string> = {
   error_signal_1: 'error 1',
   error_signal_2: 'error 2',
   monitor_signal: 'monitor',
+  chain_b_signal: 'chain B',
   signal_strength_a_upper: 'signal A+',
   signal_strength_a_lower: 'signal A-',
   signal_strength_b_upper: 'signal B+',
@@ -76,6 +79,7 @@ export const PALETTE = {
   controlHistory: '#ff7f0e',
   error2: '#9467bd',
   monitorHistory: '#17becf',
+  chainB: '#8c564b',
 };
 
 export const toRgba = (hex: string, alpha: number) => {
@@ -99,10 +103,27 @@ export const SERIES_STYLE: Record<
   error_signal_1: { color: PALETTE.error1 },
   error_signal_2: { color: PALETTE.error2 },
   monitor_signal: { color: PALETTE.monitor },
+  chain_b_signal: { color: PALETTE.chainB },
   signal_strength_a_upper: { color: PALETTE.error1, strokeAlpha: 0.4, legendHidden: true },
   signal_strength_a_lower: { color: PALETTE.error1, strokeAlpha: 0.4, legendHidden: true },
   signal_strength_b_upper: { color: PALETTE.error2, strokeAlpha: 0.4, legendHidden: true },
   signal_strength_b_lower: { color: PALETTE.error2, strokeAlpha: 0.4, legendHidden: true },
+};
+
+// Legend label of a series for a frame's chain B setting (frame.chain_b_multiplier:
+// null = stock routing, 0 = chain B passes the FAST IN 1 level and the gateway shows
+// it as the monitor, n = chain B demodulates FAST IN 1 at nf).
+export const seriesLabel = (
+  key: SeriesKey,
+  chainBMultiplier: number | null | undefined,
+): string => {
+  if (chainBMultiplier === 0 && (key === 'monitor_signal' || key === 'monitor_signal_history')) {
+    return `${LABELS[key]} (DC)`;
+  }
+  if (key === 'chain_b_signal' && typeof chainBMultiplier === 'number' && chainBMultiplier > 0) {
+    return `chain B (${chainBMultiplier}f)`;
+  }
+  return LABELS[key];
 };
 
 export const SERIES_INDEX = SERIES_KEYS.reduce((acc, key, idx) => {
