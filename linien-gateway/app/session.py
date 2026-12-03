@@ -64,6 +64,7 @@ from .lock_refinement import (
     plan_refinement_step,
 )
 from .lock_indicator import LockIndicatorConfig, LockIndicatorEvaluator
+from .chain_b import normalize_chain_b
 from .linien_config import build_linien_config
 from .lock_acquisition import (
     SECONDARY_ROLE_ERROR_SIGNAL_2,
@@ -3114,8 +3115,14 @@ class DeviceSession:
         to_plot = self._decode_to_plot_payload(value)
         if to_plot is None:
             return
+        # 2f server with chain B on FAST IN 1: rename its output (see chain_b.py)
+        # before anything reads the frame.
+        to_plot, chain_b_multiplier = normalize_chain_b(
+            to_plot, self._read_param_fast("demodulation_multiplier_b", 1)
+        )
 
         lock_value, params = self._derive_lock_and_plot_params(to_plot)
+        params["chain_b_multiplier"] = chain_b_multiplier
 
         # Decide what detail level to build at. When every connected
         # websocket subscriber only needs a summary frame (the common case
