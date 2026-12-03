@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 import app.main as main
@@ -60,6 +61,10 @@ def test_auto_lock_scan_endpoint_passes_payload(monkeypatch):
         "monitor_threshold": 0.1,
         "min_signal_scan_fraction": 0.25,
         "max_center_step_signal_widths": 1.0,
+        # Non-default, so a settings field dropped on the way through fails here.
+        "hysteresis_per_volt_lower": 0.09,
+        "hysteresis_tolerance_per_volt": 0.02,
+        "hysteresis_floor_v": 0.004,
     }
     response = client.post("/api/devices/test-device/control/auto_lock_scan", json=payload)
     assert response.status_code == 200
@@ -151,7 +156,11 @@ def test_auto_lock_scan_endpoint_maps_validation_error(monkeypatch):
     assert "no candidate" in response.text
 
 
-def test_auto_lock_scan_endpoint_enqueues_auto_lock_source(monkeypatch):
+def test_auto_lock_scan_endpoint_leaves_recording_to_the_session(monkeypatch):
+    """The session records the attempt; the endpoint passes its ID through and
+    writes no row of its own (it used to, which recorded relocks never and
+    could record a scan twice)."""
+
     class DummyDevice:
         key = "test-device"
         name = "test-laser"
@@ -168,7 +177,13 @@ def test_auto_lock_scan_endpoint_enqueues_auto_lock_source(monkeypatch):
             self.rows.append(row)
             return True
 
-    dummy = DummyAutoLockSession()
+    class IdSession(DummyAutoLockSession):
+        def auto_lock_from_scan(self, payload):
+            body = super().auto_lock_from_scan(payload)
+            body["lock_acquisition_id"] = "5e2d8c1a-0b7f-4c3e-8d2a-9f6b1e4a7c33"
+            return body
+
+    dummy = IdSession()
     postgres = CapturingPostgres()
     monkeypatch.setattr(main.device_store, "get_device", lambda _key: DummyDevice())
     monkeypatch.setattr(main.device_store, "save_device", lambda _device: None)
@@ -179,10 +194,11 @@ def test_auto_lock_scan_endpoint_enqueues_auto_lock_source(monkeypatch):
 
     response = client.post("/api/devices/test-device/control/auto_lock_scan", json={})
     assert response.status_code == 200
-    assert dummy.last_build_kwargs is not None
-    assert dummy.last_build_kwargs["lock_source"] == "auto_lock_scan"
-    assert postgres.rows
-    assert postgres.rows[-1]["lock_source"] == "auto_lock_scan"
+    assert (
+        response.json()["lock_acquisition_id"]
+        == "5e2d8c1a-0b7f-4c3e-8d2a-9f6b1e4a7c33"
+    )
+    assert postgres.rows == []
 
 
 def test_auto_lock_scan_does_not_fail_when_enqueue_raises(monkeypatch):
@@ -330,6 +346,11 @@ def test_the_real_engine_payload_passes_response_validation(monkeypatch):
             self.last_payload = payload
             body = engine_result.to_dict()
             body["detail"] = "Auto-lock started from scan."
+            body["handover_command_timing"] = {
+                "register_write_duration_s": 0.01,
+                "start_lock_call_duration_s": 0.02,
+                "timing_scope": "gateway_host_calls_not_physical_lock_engagement",
+            }
             return body
 
     session = EngineSession()
@@ -352,5 +373,55 @@ def test_the_real_engine_payload_passes_response_validation(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["discriminator_slope_v_per_mhz"] == 0.5
+    assert response.json()["handover_command_timing"]["register_write_duration_s"] == 0.01
 
 
+def test_auto_lock_event_details_include_final_verification_and_command_timing():
+    details = main._auto_lock_event_details({
+        "target_voltage": 0.2,
+        "handover_command_timing": {"start_lock_call_duration_s": 0.02},
+        "refinement": {
+            "trigger": "under_resolved",
+            "stages": [{
+                "kind": "final_verify",
+                "acceptance_policy": "one_shot_configured_handover_rate_projection",
+                "acceptance_passed": True,
+                "signed_drift_v": -0.001,
+                "drift_rate_v_s": -0.002,
+                "time_since_last_geometry_change_s": 0.5,
+                "handover_duration_source": "configured_assumption_not_measured",
+            }],
+        },
+    })
+    assert details["handover_command_timing"]["start_lock_call_duration_s"] == 0.02
+    assert details["final_verification"]["signed_drift_v"] == -0.001
+    assert details["final_verification"]["handover_duration_source"] == (
+        "configured_assumption_not_measured"
+    )
+
+
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("hysteresis_per_volt_lower", -0.01),
+        ("hysteresis_per_volt_lower", 0.51),  # past the h <= 0.5 sanity bound
+        ("hysteresis_tolerance_per_volt", -0.001),
+        ("hysteresis_floor_v", -0.001),
+    ],
+)
+def test_auto_lock_scan_endpoint_rejects_out_of_range_hysteresis(
+    monkeypatch, field, value
+):
+    dummy = DummyAutoLockSession()
+    device = type("Device", (), {"key": "test-device", "name": "test-device", "parameters": {}})()
+    monkeypatch.setattr(main.device_store, "get_device", lambda _key: device)
+    monkeypatch.setattr(main, "_session_for_device", lambda _device: dummy)
+    client = TestClient(main.app)
+
+    response = client.post(
+        "/api/devices/test-device/control/auto_lock_scan", json={field: value}
+    )
+    assert response.status_code == 422
+    assert dummy.last_payload is None

@@ -20,6 +20,7 @@ once, and records every one of them in ``RefinementStep.bounds``.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -55,6 +56,9 @@ _MAX_REFINEMENT_STAGES = 16
 # position is this sensitive to width is one the walk should give up on rather
 # than creep after.
 _REFINEMENT_MAX_NARROW_FACTOR = 0.9
+# Intermediate factor used by the edge guard before the adaptive model
+# uncertainty proves that preserving still more width is necessary.
+_REFINEMENT_EDGE_NARROW_FACTOR = 0.85
 # Width changes below this fraction cannot measure the shift they cause: the
 # detector's own scatter swamps it and the ratio explodes.
 _REFINEMENT_MIN_MEASURABLE_FRACTION = 0.05
@@ -62,6 +66,9 @@ _REFINEMENT_MIN_MEASURABLE_FRACTION = 0.05
 # window" when the rails force a narrowing that has not been centred first.
 # Below 1 so the edge is not the acceptance criterion.
 _WINDOW_KEEP_FRACTION = 0.9
+# The edge guard leaves extra crop margin for the measured ~12.5% edge gain
+# change in the simulated detector response.
+_EDGE_WINDOW_KEEP_FRACTION = 0.86
 # Below this, a commanded centre move is no move at all -- the rails have pinned
 # it and stepping again would spin.
 _CENTER_MOVE_EPSILON_V = 1e-6
@@ -77,6 +84,8 @@ _NARROW_SCHEDULE_EPSILON_V = 1e-9
 # stage recentres rather than narrows. Applied against the PROSPECTIVE next
 # amplitude before narrowing, and against the CURRENT amplitude right after.
 _INNER_WINDOW_FRACTION = 0.5
+# The central 60% of the full scan spans +/- 0.6 of its half-range.
+_EDGE_GUARD_FRACTION = 0.6
 # Tolerance on the sideband spacing across a geometry change, as a fraction of
 # the standing identity. Generous while the wide trace is under-resolved --
 # the spacing itself is biased by resolution, not just noisy.
@@ -112,6 +121,204 @@ class RefinementStep:
     amplitude_v: float
     reason: str
     bounds: dict[str, float] = field(default_factory=dict)
+
+
+def lower_endpoint_change_v(
+    old_center_v: float,
+    old_amplitude_v: float,
+    new_center_v: float,
+    new_amplitude_v: float,
+) -> float:
+    """``dL``: the change in the LOWER scan endpoint, ``(c - a)``, in sweep volts."""
+    return (float(new_center_v) - abs(float(new_amplitude_v))) - (
+        float(old_center_v) - abs(float(old_amplitude_v))
+    )
+
+
+def predicted_shift_v(
+    old_center: float,
+    old_amplitude: float,
+    new_center: float,
+    new_amplitude: float,
+    h: float,
+) -> float:
+    """Signed apparent-position shift of a feature across a geometry change.
+
+    ``-h * dL`` with ``dL`` the change in the LOWER scan endpoint (see
+    ``AutoLockScanSettings.hysteresis_per_volt_lower``). The sign is kept: a
+    rising lower endpoint (narrowing from below, or moving the centre up) moves
+    the feature DOWN, and the identity check compares against a signed
+    position, so an ``abs()`` here would accept the mirror-image slip.
+    """
+    # "+ 0.0" turns a -0.0 (h * 0) into 0.0 so it serialises as a plain zero.
+    return 0.0 - float(h) * lower_endpoint_change_v(
+        old_center, old_amplitude, new_center, new_amplitude
+    )
+
+
+def hysteresis_tolerance_v(
+    delta_lower_v: float, tol_per_volt: float, floor_v: float
+) -> float:
+    """Half-width of the window around the predicted position that still counts
+    as the same feature: ``tol * |dL| + floor``."""
+    return float(tol_per_volt) * abs(float(delta_lower_v)) + float(floor_v)
+
+
+def hysteresis_settings_block(settings: AutoLockScanSettings) -> dict[str, float]:
+    """The device's effective hysteresis settings, in the read-only
+    ``hysteresis_settings`` shape of an ``auto_lock_candidates`` response: what
+    a caller needs to predict ``-h * dL`` itself for a geometry change made
+    outside a staged run."""
+    return {
+        "h_per_volt": float(settings.hysteresis_per_volt_lower),
+        "tolerance_per_volt": float(settings.hysteresis_tolerance_per_volt),
+        "floor_v": float(settings.hysteresis_floor_v),
+        "max_extra_tolerance_v": float(settings.hysteresis_max_extra_tolerance_v),
+    }
+
+
+def hysteresis_block(
+    settings: AutoLockScanSettings,
+    old_center_v: float,
+    old_amplitude_v: float,
+    new_center_v: float,
+    new_amplitude_v: float,
+) -> dict[str, Any]:
+    """The model's prediction for one geometry change, in the staged API's
+    ``hysteresis`` shape (see docs/staged_autolock in the gateway README).
+
+    ``old == new`` (a ``begin`` or a ``done`` step: nothing moved) gives
+    ``delta_lower_v == 0``, a zero shift and a tolerance of just the floor.
+    """
+    h = float(settings.hysteresis_per_volt_lower)
+    delta_lower = lower_endpoint_change_v(
+        old_center_v, old_amplitude_v, new_center_v, new_amplitude_v
+    )
+    return {
+        "h_per_volt": h,
+        "delta_lower_v": delta_lower,
+        "predicted_shift_v": predicted_shift_v(
+            old_center_v, old_amplitude_v, new_center_v, new_amplitude_v, h
+        ),
+        "tolerance_v": hysteresis_tolerance_v(
+            delta_lower,
+            settings.hysteresis_tolerance_per_volt,
+            settings.hysteresis_floor_v,
+        ),
+        "old_geometry": {
+            "center_v": float(old_center_v), "amplitude_v": float(old_amplitude_v),
+        },
+        "new_geometry": {
+            "center_v": float(new_center_v), "amplitude_v": float(new_amplitude_v),
+        },
+    }
+
+
+# Slip safety: however much extra a caller asks for, the whole window stays
+# under this fraction of the sideband spacing, so a slip onto the adjacent
+# crossing (one spacing away) can never fall inside it.
+HYSTERESIS_WINDOW_MAX_SPACING_FRACTION = 0.8
+
+
+def hysteresis_selection_window(
+    base_tolerance_v: float,
+    extra_requested_v: float,
+    sideband_offset_v: float | None,
+    max_extra_v: float,
+) -> dict[str, Any]:
+    """The window enforced on a caller's selection: base tolerance plus the
+    caller's requested extra, capped.
+
+    With a known sideband spacing the TOTAL is capped at ``0.8 * spacing``;
+    without one the extra is capped at ``max_extra_v``
+    (``hysteresis_max_extra_tolerance_v``). The window never drops below
+    ``base_tolerance_v``, so ``extra == 0`` is exactly the base behaviour.
+    """
+    base = float(base_tolerance_v)
+    requested = max(0.0, float(extra_requested_v))
+    spacing = (
+        float(sideband_offset_v)
+        if sideband_offset_v is not None and math.isfinite(float(sideband_offset_v))
+        and float(sideband_offset_v) > 0.0
+        else None
+    )
+    if spacing is not None:
+        cap_window = HYSTERESIS_WINDOW_MAX_SPACING_FRACTION * spacing
+        cap_source = "sideband_spacing"
+    else:
+        cap_window = base + max(0.0, float(max_extra_v))
+        cap_source = "max_extra_setting"
+    window = max(base, min(base + requested, cap_window))
+    applied = window - base
+    return {
+        "applied_window_v": window,
+        "base_tolerance_v": base,
+        "extra_tolerance_requested_v": requested,
+        "extra_tolerance_applied_v": applied,
+        "extra_tolerance_capped": applied < requested - 1e-12,
+        "cap_window_v": cap_window,
+        "cap_source": cap_source,
+        "sideband_offset_v": spacing,
+    }
+
+
+def hysteresis_window_violation(
+    block: dict[str, Any],
+    before_v: float,
+    candidate_v: float,
+    tolerance_v: float | None = None,
+) -> str | None:
+    """Why ``candidate_v`` is not the feature that was at ``before_v``, or None.
+
+    The continuing target must sit within ``tolerance_v`` of ``before_v +
+    predicted_shift_v``. A candidate outside is refused however well its slope
+    and sideband spacing match: on a PDH scan every adjacent crossing looks
+    like the tracked one, and a slip of one sideband spacing (20-60 mV) is
+    precisely the failure the position is the only witness to.
+
+    ``tolerance_v`` overrides the block's base tolerance (the staged API's
+    caller-widened window, see ``hysteresis_selection_window``).
+    """
+    predicted_v = float(before_v) + float(block["predicted_shift_v"])
+    tolerance_v = float(block["tolerance_v"] if tolerance_v is None else tolerance_v)
+    miss_v = float(candidate_v) - predicted_v
+    if abs(miss_v) <= tolerance_v:
+        return None
+    return (
+        "Tracking candidate is outside the hysteresis window: it is at "
+        f"{float(candidate_v):+.4f} V but the feature that was at "
+        f"{float(before_v):+.4f} V is predicted at {predicted_v:+.4f} V "
+        f"(shift {float(block['predicted_shift_v']) * 1e3:+.1f} mV for a "
+        f"{float(block['delta_lower_v']) * 1e3:+.1f} mV lower-endpoint change), "
+        f"{miss_v * 1e3:+.1f} mV away against a tolerance of "
+        f"{tolerance_v * 1e3:.1f} mV."
+    )
+
+
+def precompensated_center_v(
+    old_center_v: float,
+    old_amplitude_v: float,
+    new_amplitude_v: float,
+    target_v: float,
+    h: float,
+) -> float:
+    """The centre that, after the predicted shift, lands the target ON it.
+
+    The shift depends on the new centre through ``dL``, so this is the fixed
+    point of ``c = target - h * ((c - a_new) - (c_old - a_old))``, which is
+    linear and solved exactly:
+
+        c = (target + h * (a_new + c_old - a_old)) / (1 + h)
+
+    Unbounded: the caller still clamps it with ``bounded_recenter_v``, so every
+    step, signal-width and rail limit applies to the compensated centre exactly
+    as it did to the uncompensated one.
+    """
+    h = float(h)
+    lower_old = float(old_center_v) - abs(float(old_amplitude_v))
+    return (float(target_v) + h * (abs(float(new_amplitude_v)) + lower_old)) / (
+        1.0 + h
+    )
 
 
 def bounded_recenter_v(
@@ -199,8 +406,9 @@ def center_step_allowance_v(
 def min_safe_amplitude_v(
     amplitude_v: float,
     offset_v: float,
-    shift_per_fraction: float | None,
+    uncertainty_per_fraction: float | None,
     floor_v: float,
+    keep_fraction: float = _WINDOW_KEEP_FRACTION,
 ) -> float | None:
     """Smallest amplitude that still leaves the target inside the window.
 
@@ -216,32 +424,31 @@ def min_safe_amplitude_v(
     is then the only way forward, even though the target is not yet centred.
 
     Two effects race. A smaller window brings its own edge closer to the
-    target, and the width change moves the target as well (measured as
-    ``shift_per_fraction``). Solve for the SMALLEST amplitude that still
-    contains the target after the shift reaching it causes -- the floor a
-    caller may narrow down to, not a ceiling it may narrow past. (This
-    docstring used to say "widest, not smallest" from before the function
-    was renamed from ``_widest_safe_narrowing_v`` -- backwards against the
-    function it described, and the same misreading that once had a caller
-    take ``min()`` of this floor against the schedule instead of ``max()``.)
+    target, and the width change moves the target as well (the planner passes
+    ``uncertainty_per_fraction = tol * amplitude``: the hysteresis model's
+    uncertainty for a full-width cut at a fixed centre). Solve for the SMALLEST
+    amplitude that still contains the target after the shift reaching it
+    causes -- the floor a caller may narrow down to, not a ceiling it may
+    narrow past.
     ``None`` when no cut is safe.
     """
     amplitude = abs(float(amplitude_v))
     offset = abs(float(offset_v))
-    spf = max(0.0, float(shift_per_fraction or 0.0))
+    spf = max(0.0, float(uncertainty_per_fraction or 0.0))
+    keep = min(1.0, max(0.0, float(keep_fraction)))
     if amplitude <= 1e-12:
         return None
     # Solved, not iterated. The requirement is
     #
-    #     c >= (offset + spf * (1 - c / amplitude)) / _WINDOW_KEEP_FRACTION
+    #     c >= (offset + spf * (1 - c / amplitude)) / keep
     #
     # whose right side falls as c rises, so the smallest admissible c is the
     # single crossing point -- available in closed form:
     #
-    #     c* = (offset + spf) / (_WINDOW_KEEP_FRACTION + spf / amplitude)
+    #     c* = (offset + spf) / (keep + spf / amplitude)
     #
     # This was a five-round fixed-point iteration, which is a contraction only
-    # while spf < _WINDOW_KEEP_FRACTION * amplitude. On an actuator whose
+    # while spf < keep * amplitude. On an actuator whose
     # apparent feature position is more sensitive to width than that -- the
     # field case was spf 0.289 V per unit fraction at amplitude 0.212 V, a
     # contraction factor of 1.5 -- the iteration does not converge. It settles
@@ -254,10 +461,10 @@ def min_safe_amplitude_v(
     # Past the crossing the shift term is gone and the requirement is the flat
     # c >= offset / _WINDOW_KEEP_FRACTION, so when that alone exceeds the
     # current amplitude nothing narrower can hold the target either.
-    if offset >= _WINDOW_KEEP_FRACTION * amplitude:
+    if keep <= 0.0 or offset >= keep * amplitude:
         return None
     candidate = max(
-        float(floor_v), (offset + spf) / (_WINDOW_KEEP_FRACTION + spf / amplitude)
+        float(floor_v), (offset + spf) / (keep + spf / amplitude)
     )
     if candidate >= amplitude:
         return None
@@ -273,33 +480,47 @@ def plan_refinement_step(
     sideband_offset_v: float | None,
     detector: str,
     trace_length: int,
-    shift_per_fraction: float | None,
 ) -> RefinementStep:
     """Decide the next thing the refinement walk should do, and nothing else.
 
     Applies the constraints in a fixed, documented order, each exactly once:
 
-    1. Goal -- the widest amplitude satisfying both the detector sample floor
+    1. Edge guard -- when refinement is needed and the target is outside the
+       central 60% of the scan, preserve more width near either edge and
+       recenter alone first when one bounded step reaches the central region.
+       A strict-lockable scan is already done; its selected feature is handed
+       directly to the normal lock-centering path.
+    2. Goal -- the widest amplitude satisfying both the detector sample floor
        and ``max_lockable_amplitude_v``. Met, and the detector already
-       strict, means the walk is done.
-    2. Schedule -- this stage's desired cut (coarse vs. gentle factor).
-    3. Shift allowance -- gentle the cut so the predicted width-induced shift
-       stays within ``center_step_allowance_v``.
-    4. Centring -- target outside half the *next* window -> recenter via
-       ``bounded_recenter_v``.
-    5. Rail escape -- a bounded recentre cannot progress -> the amplitude is
+       strict, means no further narrowing is needed.
+    3. Schedule -- this stage's desired cut (coarse vs. gentle factor).
+    4. Shift allowance -- gentle the cut so the hysteresis model's UNCERTAINTY
+       for it (``tol * |dL|``; the predicted shift itself is compensated, not
+       charged) stays within ``center_step_allowance_v``.
+    5. Centring -- target outside half the *next* window -> recenter via
+       ``bounded_recenter_v``, aimed at the centre that puts the target on
+       the centre AFTER the predicted hysteresis shift
+       (``precompensated_center_v``), so every bound applies to the compensated
+       centre and the crop guard judges where the target will LAND.
+    6. Rail escape -- a bounded recentre cannot progress -> the amplitude is
        floored by ``min_safe_amplitude_v`` so narrowing moves the rail
        outward instead of stalling.
-    6. Crop guard -- never return an amplitude below that floor.
+    7. Crop guard -- never return an amplitude below that floor.
 
     Pure: makes no I/O and mutates nothing. The caller (``session.py``) acts
     on the returned step, re-detects, and calls this again for the next one.
     """
+    edge_fraction = abs(float(target_v) - float(center_v)) / max(
+        abs(float(amplitude_v)), 1e-12
+    )
+    edge_guard_active = edge_fraction > _EDGE_GUARD_FRACTION
     if detector == "strict" and not scan_too_wide_to_lock(
         settings, amplitude_v, sideband_offset_v, trace_points=trace_length
     ):
         return RefinementStep(
-            "done", center_v, amplitude_v, "goal met: strict detector accepts this scan"
+            "done", center_v, amplitude_v,
+            "goal met: strict detector accepts this scan",
+            {"edge_fraction": edge_fraction, "edge_guard_active": float(edge_guard_active)},
         )
 
     # Two floors, whichever is wider: the amplitude that gives the detector
@@ -328,14 +549,34 @@ def plan_refinement_step(
         if amplitude_v > _REFINEMENT_GENTLE_APPROACH * target_amplitude
         else _REFINEMENT_NARROW_FACTOR
     )
+    # Preserve more of the current field of view when the target is in either
+    # outer 20% of the scan. The centre is still pre-compensated and moved in
+    # the same register write; the gentler cut gives that bounded centre move
+    # room to pull the feature inward before another narrowing. This is based
+    # on the target's position in the live scan, not a preferred voltage.
+    if edge_guard_active:
+        factor = max(factor, _REFINEMENT_EDGE_NARROW_FACTOR)
     scheduled_v = amplitude_v * factor
 
     # Hold the width-induced shift to the same allowance a centre step gets:
     # never move the feature further than the distance to a neighbour in one
     # go, whichever way it is moved.
     step_allowance = center_step_allowance_v(settings, amplitude_v, sideband_offset_v)
-    if shift_per_fraction and shift_per_fraction > 1e-9:
-        gentlest = 1.0 - (step_allowance / shift_per_fraction)
+    # What can surprise the planner is not the predicted shift -- the centre is
+    # aimed at where the feature will LAND -- but the model's error, which grows
+    # with the lower-endpoint change: tol * |dL|. That, per unit width fraction
+    # of a cut at a fixed centre (dL = a_old * fraction), is what the allowance
+    # is charged. The constant floor is detector noise that no smaller move
+    # avoids, so it is not charged: charging it made the allowance impossible
+    # to meet on a narrow-signal device and pinned every cut at the gentlest
+    # factor. (Charging the full predicted shift h * dL, as an earlier version
+    # of this planner did, double-counts what the pre-compensation already
+    # removes and shrank the very first centre step by three quarters.)
+    h = float(settings.hysteresis_per_volt_lower)
+    tol_per_volt = float(settings.hysteresis_tolerance_per_volt)
+    uncertainty_per_fraction = tol_per_volt * abs(float(amplitude_v))
+    if uncertainty_per_fraction > 1e-9:
+        gentlest = 1.0 - (step_allowance / uncertainty_per_fraction)
         factor = min(_REFINEMENT_MAX_NARROW_FACTOR, max(factor, gentlest))
     shift_capped_v = amplitude_v * factor
 
@@ -347,7 +588,46 @@ def plan_refinement_step(
         "goal_v": target_amplitude,
         "scheduled_v": scheduled_v,
         "shift_capped_v": shift_capped_v,
+        "edge_fraction": edge_fraction,
+        "edge_guard_active": float(edge_guard_active),
     }
+
+    if edge_guard_active:
+        # If one existing bounded move can bring the target into the central
+        # 60% without changing scan width, spend this stage on recentring first.
+        # More distant edge targets still use the shared combined move below,
+        # with the gentler cut preserving room for bounded centring.
+        edge_aim = precompensated_center_v(
+            center_v, amplitude_v, amplitude_v, target_v, h
+        )
+        edge_center = bounded_recenter_v(
+            center_v,
+            edge_aim,
+            amplitude_v,
+            signal_width_v=signal_width,
+            max_signal_widths=settings.max_center_step_signal_widths,
+            rail_amplitude_v=amplitude_v,
+            step_budget_v=step_allowance,
+        )
+        if (
+            abs(edge_center - center_v) > _CENTER_MOVE_EPSILON_V
+            and abs(float(target_v) - edge_center)
+            <= _EDGE_GUARD_FRACTION * abs(float(amplitude_v))
+        ):
+            return RefinementStep(
+                "recenter",
+                edge_center,
+                amplitude_v,
+                "one bounded move can bring the target inside the central 60%; recenter first",
+                {
+                    **bounds,
+                    "centre_budget_v": step_allowance,
+                    "predicted_target_v": target_v + predicted_shift_v(
+                        center_v, amplitude_v, edge_center, amplitude_v, h
+                    ),
+                    "rail_v": 1.0 - abs(amplitude_v),
+                },
+            )
 
     if next_amplitude >= amplitude_v - _NARROW_SCHEDULE_EPSILON_V:
         return RefinementStep(
@@ -369,22 +649,48 @@ def plan_refinement_step(
     # only what is left of the stage's single movement allowance after the
     # predicted width-induced shift has claimed its share, so a combined stage
     # perturbs the feature no more than the single-axis stage it replaces.
-    width_fraction = max(0.0, 1.0 - (next_amplitude / amplitude_v))
-    predicted_width_shift = (shift_per_fraction or 0.0) * width_fraction
-    centre_budget = max(0.0, step_allowance - predicted_width_shift)
-    combined_center = bounded_recenter_v(
-        center_v,
-        target_v,
-        amplitude_v,
-        signal_width_v=signal_width,
-        max_signal_widths=settings.max_center_step_signal_widths,
-        rail_amplitude_v=next_amplitude,
-        step_budget_v=centre_budget,
+    #
+    # The centre is aimed at where the target will be AFTER the hysteresis
+    # shift, not where it is now. The shift depends on the new centre and width
+    # through the lower endpoint, so the aim is the exact fixed point
+    # (`precompensated_center_v`); the clamp below is unchanged and still
+    # decides how much of it one stage may take.
+    def _combine(next_amp: float) -> tuple[float, float, float, float]:
+        aim = precompensated_center_v(center_v, amplitude_v, next_amp, target_v, h)
+        # The prediction error of the write being planned, evaluated at the
+        # unclamped aim (the centre actually commanded can only be closer to
+        # the old one, so this is an upper bound on |dL|).
+        width_shift = tol_per_volt * abs(
+            lower_endpoint_change_v(center_v, amplitude_v, aim, next_amp)
+        )
+        # The model's error may claim at most half the allowance: a stage that
+        # could never move the centre because the uncertainty exceeds a tiny
+        # allowance (a narrow-signal device) would stall where the plain
+        # bounded step creeps.
+        budget = step_allowance - min(width_shift, 0.5 * step_allowance)
+        centre = bounded_recenter_v(
+            center_v,
+            aim,
+            amplitude_v,
+            signal_width_v=signal_width,
+            max_signal_widths=settings.max_center_step_signal_widths,
+            rail_amplitude_v=next_amp,
+            step_budget_v=budget,
+        )
+        # Where the target is predicted to sit in the new window.
+        landing = target_v + predicted_shift_v(
+            center_v, amplitude_v, centre, next_amp, h
+        )
+        return centre, landing, width_shift, budget
+
+    combined_center, landing_v, predicted_width_shift, centre_budget = _combine(
+        next_amplitude
     )
     bounds = {
         **bounds,
         "centre_budget_v": centre_budget,
-        "predicted_width_shift_v": predicted_width_shift,
+        "hysteresis_uncertainty_v": predicted_width_shift,
+        "predicted_target_v": landing_v,
         "rail_v": 1.0 - abs(next_amplitude),
     }
 
@@ -392,11 +698,19 @@ def plan_refinement_step(
     # moved, not the gap before it. Measuring it before the move is what forced
     # the old rail-escape path to floor the amplitude so hard that the feature
     # was parked at 90% of the new half-range, tripping the next stage's
-    # centring rule immediately.
-    residual_offset = target_v - combined_center
+    # centring rule immediately. "Left" includes the hysteresis shift the move
+    # itself causes: the target is judged where it will land.
+    residual_offset = landing_v - combined_center
     if abs(residual_offset) > _INNER_WINDOW_FRACTION * next_amplitude:
+        # The gap is already the predicted landing's; min_safe_amplitude_v adds
+        # only the model's uncertainty for the deeper cut it is solving for.
         safe = min_safe_amplitude_v(
-            amplitude_v, residual_offset, shift_per_fraction, target_amplitude
+            amplitude_v, residual_offset, uncertainty_per_fraction,
+            target_amplitude,
+            keep_fraction=(
+                _EDGE_WINDOW_KEEP_FRACTION if edge_guard_active
+                else _WINDOW_KEEP_FRACTION
+            ),
         )
         if safe is None:
             # Nothing this stage can do keeps the feature in view: the centre is
@@ -427,23 +741,15 @@ def plan_refinement_step(
             # Narrow less, and recompute the centre against the looser rail and
             # the smaller width-induced shift that a gentler cut implies.
             next_amplitude = min(amplitude_v, safe)
-            width_fraction = max(0.0, 1.0 - (next_amplitude / amplitude_v))
-            predicted_width_shift = (shift_per_fraction or 0.0) * width_fraction
-            centre_budget = max(0.0, step_allowance - predicted_width_shift)
-            combined_center = bounded_recenter_v(
-                center_v,
-                target_v,
-                amplitude_v,
-                signal_width_v=signal_width,
-                max_signal_widths=settings.max_center_step_signal_widths,
-                rail_amplitude_v=next_amplitude,
-                step_budget_v=centre_budget,
+            combined_center, landing_v, predicted_width_shift, centre_budget = (
+                _combine(next_amplitude)
             )
             bounds = {
                 **bounds,
                 "crop_floor_v": safe,
                 "centre_budget_v": centre_budget,
-                "predicted_width_shift_v": predicted_width_shift,
+                "hysteresis_uncertainty_v": predicted_width_shift,
+                "predicted_target_v": landing_v,
                 "rail_v": 1.0 - abs(next_amplitude),
             }
         if next_amplitude >= amplitude_v - _NARROW_SCHEDULE_EPSILON_V:
@@ -576,3 +882,39 @@ class IdentityGuard:
                 f"{known_resolution:.2f} samples "
                 f"(tolerance {tolerance * 1e3:.3f} mV)."
             )
+
+    def evaluate(
+        self,
+        candidate: Any,
+        *,
+        amplitude_v: float,
+        detector: str = "strict",
+        resolution_samples: float = 0.0,
+        check_sideband: bool = True,
+    ) -> tuple[bool, str | None]:
+        """Same test as `check`, without mutating the baseline.
+
+        The staged auto-lock API has to annotate EVERY candidate on a frame
+        with identity_ok/identity_reason before the caller picks one, and it
+        must never let a candidate the caller does not select silently become
+        (or replace) the tracked identity -- that would make the annotation
+        itself an unrequested selection. Runs `check` against a scratch clone
+        that shares this guard's slope/baselines by value; only `check`,
+        called on the one candidate actually selected next, may mutate
+        `self`.
+        """
+        clone = IdentityGuard.__new__(IdentityGuard)
+        clone._slope = self._slope
+        clone._baselines = dict(self._baselines)
+        clone._trace_length = self._trace_length
+        try:
+            clone.check(
+                candidate,
+                amplitude_v=amplitude_v,
+                detector=detector,
+                resolution_samples=resolution_samples,
+                check_sideband=check_sideband,
+            )
+        except _TrackingIdentityChanged as exc:
+            return False, str(exc)
+        return True, None

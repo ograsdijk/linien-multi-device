@@ -19,12 +19,14 @@ from types import SimpleNamespace
 import pytest
 
 from app.auto_lock_scan import AutoLockScanSettings
+from app.auto_lock_scan import scan_too_wide_to_lock
 from app.lock_refinement import (
     IdentityGuard,
     _TrackingIdentityChanged,
     bounded_recenter_v,
     min_safe_amplitude_v,
     plan_refinement_step,
+    predicted_shift_v,
 )
 
 
@@ -52,13 +54,12 @@ def _target(sideband_offset_v, *, slope_rising=True):
 def test_rail_pinned_offset_floors_the_amplitude_near_0_533_v():
     settings = _settings(
         half_range_sweep_v=0.128, min_signal_scan_fraction=0.25,
-        max_center_step_signal_widths=1.0,
+        max_center_step_signal_widths=1.0, hysteresis_per_volt_lower=0.0,
     )
     step = plan_refinement_step(
         settings,
         center_v=0.2, amplitude_v=0.8, target_v=0.2 + 0.4795,
         sideband_offset_v=0.032, detector="coarse", trace_length=2048,
-        shift_per_fraction=None,
     )
     # The centre sits on the rail for the CURRENT width (1 - 0.8 = 0.2), but a
     # stage that narrows also moves the rail outward, so it narrows and
@@ -83,20 +84,19 @@ def test_rail_pinned_offset_floors_the_amplitude_near_0_533_v__fails_on_min():
     the floor needed to keep the target in view."""
     settings = _settings(
         half_range_sweep_v=0.128, min_signal_scan_fraction=0.25,
-        max_center_step_signal_widths=1.0,
+        max_center_step_signal_widths=1.0, hysteresis_per_volt_lower=0.0,
     )
     step = plan_refinement_step(
         settings,
         center_v=0.2, amplitude_v=0.8, target_v=0.2 + 0.4795,
         sideband_offset_v=0.032, detector="coarse", trace_length=2048,
-        shift_per_fraction=None,
     )
-    schedule_v = step.bounds["shift_capped_v"]  # 0.4 V, what min() would pick
+    schedule_v = 0.8 * 0.5  # frozen far-from-goal schedule, before edge guard
     safe = min_safe_amplitude_v(0.8, 0.4795, None, step.bounds["goal_v"])
     buggy = min(schedule_v, safe)
     assert buggy == pytest.approx(schedule_v)
-    assert buggy < 0.4795 / 0.9  # crops the target out of the window it picks
-    assert step.amplitude_v != pytest.approx(buggy)  # the real planner disagrees
+    assert buggy <= 0.4795 / 0.9 + 1e-12  # crops the target out of the window it picks
+    assert step.amplitude_v > buggy  # edge guard plus crop floor preserve the feature
 
 
 # ------------------------------------------------------------ field case 2
@@ -126,6 +126,99 @@ def test_a_centre_on_the_rail_is_recognised_despite_float_noise():
     assert loosened > 0.2
 
 
+@pytest.mark.parametrize("direction", [-1.0, 1.0])
+def test_edge_guard_gentles_narrowing_at_both_scan_edges(direction):
+    settings = _settings(
+        half_range_sweep_v=0.02,
+        min_signal_scan_fraction=0.25,
+        hysteresis_per_volt_lower=0.0,
+    )
+    edge = plan_refinement_step(
+        settings,
+        center_v=0.0,
+        amplitude_v=0.8,
+        target_v=direction * 0.6,
+        sideband_offset_v=0.04,
+        detector="coarse",
+        trace_length=2048,
+    )
+    interior = plan_refinement_step(
+        settings,
+        center_v=0.0,
+        amplitude_v=0.8,
+        target_v=0.0,
+        sideband_offset_v=0.04,
+        detector="coarse",
+        trace_length=2048,
+    )
+    assert edge.bounds["edge_guard_active"] == 1.0
+    assert edge.bounds["edge_fraction"] == pytest.approx(0.75)
+    assert edge.bounds["scheduled_v"] == pytest.approx(0.68)
+    assert direction * edge.center_v > 0.0
+    assert abs(direction * 0.6 - edge.center_v) < 0.6
+    predicted = edge.bounds["predicted_target_v"]
+    assert abs(predicted - edge.center_v) <= 0.9 * edge.amplitude_v
+    # Simulate the measured 12.5% edge-related gain jump from the captured
+    # detector trace. The feature remains inside the scan despite the model's
+    # prediction error on either edge.
+    actual_target = direction * 0.6 + 1.125 * predicted_shift_v(
+        0.0, 0.8, edge.center_v, edge.amplitude_v,
+        settings.hysteresis_per_volt_lower,
+    )
+    assert abs(actual_target - edge.center_v) <= 0.9 * edge.amplitude_v
+    assert interior.bounds["edge_guard_active"] == 0.0
+    assert interior.bounds["scheduled_v"] == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize(
+    "center,amplitude,target,frozen_stages",
+    [
+        (0.0, 1.0, 0.8, 12),
+        (0.0, 1.0, -0.8, 14),
+        (0.0, 1.0, 0.9, 14),
+        (0.0, 1.0, -0.9, 18),  # frozen planner also exhausts the 16-stage budget
+        (0.4, 0.6, 0.805, 5),
+        (-0.4, 0.6, -0.805, 6),
+    ],
+)
+def test_edge_degraded_sweep_stays_in_view_with_bounded_stage_overhead(
+    center, amplitude, target, frozen_stages
+):
+    settings = _settings(half_range_sweep_v=0.00127)
+    stage_count = 0
+    crop_safe = True
+    while stage_count < 16 and (
+        stage_count == 0
+        or scan_too_wide_to_lock(settings, amplitude, 0.03, trace_points=2048)
+    ):
+        step = plan_refinement_step(
+            settings,
+            center_v=center,
+            amplitude_v=amplitude,
+            target_v=target,
+            sideband_offset_v=0.03,
+            detector="coarse" if stage_count == 0 else "strict",
+            trace_length=2048,
+        )
+        if step.action in ("done", "refuse"):
+            break
+        predicted = predicted_shift_v(
+            center, amplitude, step.center_v, step.amplitude_v,
+            settings.hysteresis_per_volt_lower,
+        )
+        edge_gain = 1.125 if abs(target - center) / amplitude > 0.6 else 1.0
+        actual_target = target + edge_gain * predicted
+        crop_safe &= abs(actual_target - step.center_v) <= 0.9 * step.amplitude_v + 1e-9
+        center, amplitude, target = step.center_v, step.amplitude_v, actual_target
+        stage_count += 1
+
+    # Frozen counts come from the pre-edge planner replay on these same
+    # start geometries. The known -0.9 V case already exceeds the 16-stage
+    # budget in that planner and remains a safe refusal here.
+    assert stage_count <= min(frozen_stages + 2, 16)
+    assert crop_safe
+
+
 def test_a_centre_on_the_rail_is_recognised_despite_float_noise__fails_on_exact_compare():
     """The bug: comparing the centre to the rail exactly instead of with
     tolerance. 1.0 - 0.8 != 0.2 in floating point, so an exact comparison
@@ -148,18 +241,17 @@ def test_a_centre_on_the_rail_is_recognised_despite_float_noise__fails_on_exact_
 def test_a_target_421_mv_outside_the_next_window_recentres_not_narrows():
     settings = _settings(
         half_range_sweep_v=0.08, min_signal_scan_fraction=0.325,
-        max_center_step_signal_widths=1.0,
+        max_center_step_signal_widths=1.0, hysteresis_per_volt_lower=0.0,
     )
     center_v, amplitude_v, target_v = 0.0, 0.6, 0.571
     step = plan_refinement_step(
         settings,
         center_v=center_v, amplitude_v=amplitude_v, target_v=target_v,
         sideband_offset_v=0.0325, detector="coarse", trace_length=2048,
-        shift_per_fraction=None,
     )
     scheduled = step.bounds["shift_capped_v"]
     outside_by = abs(target_v - center_v) - 0.5 * scheduled
-    assert outside_by == pytest.approx(0.421, abs=0.001)
+    assert outside_by == pytest.approx(0.316, abs=0.001)
     # The step must not commit to the scheduled cut while the target is that
     # far out. It may now narrow, but only together with a centre move and
     # only to a width that still contains the target -- the crop the original
@@ -179,14 +271,13 @@ def test_a_target_421_mv_outside_the_next_window__fails_if_the_centring_check_is
     target still 421 mV outside the window the narrow produces."""
     settings = _settings(
         half_range_sweep_v=0.08, min_signal_scan_fraction=0.325,
-        max_center_step_signal_widths=1.0,
+        max_center_step_signal_widths=1.0, hysteresis_per_volt_lower=0.0,
     )
     center_v, amplitude_v, target_v = 0.0, 0.6, 0.571
     step = plan_refinement_step(
         settings,
         center_v=center_v, amplitude_v=amplitude_v, target_v=target_v,
         sideband_offset_v=0.0325, detector="coarse", trace_length=2048,
-        shift_per_fraction=None,
     )
     scheduled = step.bounds["shift_capped_v"]  # what an unconditional narrow uses
     # The bug: narrow to the scheduled width around the UNMOVED centre. The
@@ -211,19 +302,28 @@ def test_a_target_421_mv_outside_the_next_window__fails_if_the_centring_check_is
 # width change must be followed by a strictly gentler one.
 
 def test_a_measured_136_mv_per_fraction_shift_gentles_the_next_cut():
+    # What is charged against the allowance is the model's UNCERTAINTY, tol *
+    # amplitude per unit fraction of width change (the predicted shift is
+    # compensated, not charged). The tolerance is chosen so the second stage
+    # (amplitude 0.3 V) sees the 0.136 V per unit fraction this field case
+    # measured. The first stage is planned with the model off (h = tol = 0):
+    # the base schedule, "no shift known".
+    no_shift = _settings(
+        half_range_sweep_v=0.0001, min_signal_scan_fraction=0.0,
+        max_center_step_signal_widths=1.0, hysteresis_per_volt_lower=0.0,
+        hysteresis_tolerance_per_volt=0.0,
+    )
     settings = _settings(
         half_range_sweep_v=0.0001, min_signal_scan_fraction=0.0,
-        max_center_step_signal_widths=1.0,
+        max_center_step_signal_widths=1.0, hysteresis_tolerance_per_volt=0.136 / 0.3,
     )
     first = plan_refinement_step(
-        settings, center_v=0.4, amplitude_v=0.6, target_v=0.4,
+        no_shift, center_v=0.4, amplitude_v=0.6, target_v=0.4,
         sideband_offset_v=0.0325, detector="coarse", trace_length=2048,
-        shift_per_fraction=None,
     )
     second = plan_refinement_step(
         settings, center_v=0.4, amplitude_v=first.amplitude_v, target_v=0.4,
         sideband_offset_v=0.0325, detector="coarse", trace_length=2048,
-        shift_per_fraction=0.136,
     )
     first_cut = 1.0 - first.amplitude_v / 0.6
     second_cut = 1.0 - second.amplitude_v / first.amplitude_v
@@ -240,19 +340,28 @@ def test_a_measured_136_mv_per_fraction_shift__fails_if_the_shift_cap_is_ignored
     real (shift-capped) result against what the schedule alone would have
     picked for the second stage -- they must differ, and the schedule-alone
     figure must not be gentler."""
+    # What is charged against the allowance is the model's UNCERTAINTY, tol *
+    # amplitude per unit fraction of width change (the predicted shift is
+    # compensated, not charged). The tolerance is chosen so the second stage
+    # (amplitude 0.3 V) sees the 0.136 V per unit fraction this field case
+    # measured. The first stage is planned with the model off (h = tol = 0):
+    # the base schedule, "no shift known".
+    no_shift = _settings(
+        half_range_sweep_v=0.0001, min_signal_scan_fraction=0.0,
+        max_center_step_signal_widths=1.0, hysteresis_per_volt_lower=0.0,
+        hysteresis_tolerance_per_volt=0.0,
+    )
     settings = _settings(
         half_range_sweep_v=0.0001, min_signal_scan_fraction=0.0,
-        max_center_step_signal_widths=1.0,
+        max_center_step_signal_widths=1.0, hysteresis_tolerance_per_volt=0.136 / 0.3,
     )
     first = plan_refinement_step(
-        settings, center_v=0.4, amplitude_v=0.6, target_v=0.4,
+        no_shift, center_v=0.4, amplitude_v=0.6, target_v=0.4,
         sideband_offset_v=0.0325, detector="coarse", trace_length=2048,
-        shift_per_fraction=None,
     )
     second = plan_refinement_step(
         settings, center_v=0.4, amplitude_v=first.amplitude_v, target_v=0.4,
         sideband_offset_v=0.0325, detector="coarse", trace_length=2048,
-        shift_per_fraction=0.136,
     )
     schedule_only_v = second.bounds["scheduled_v"]  # ignores the shift cap
     assert schedule_only_v < second.amplitude_v  # the bug would narrow further
@@ -366,25 +475,6 @@ def test_a_shift_coefficient_past_the_contraction_limit_still_has_a_safe_cut():
     assert shifted <= 0.9 * safe + 1e-9
 
 
-def test_a_shift_coefficient_past_the_contraction_limit__fails_when_iterated():
-    """The pre-fix arithmetic, verbatim, on the same numbers."""
-    candidate = max(_DIVERGENT_FLOOR_V, 1e-9)
-    for _ in range(5):
-        fraction = max(0.0, 1.0 - (candidate / _DIVERGENT_AMPLITUDE_V))
-        candidate = max(
-            (_DIVERGENT_OFFSET_V + _DIVERGENT_SHIFT_PER_FRACTION * fraction) / 0.9,
-            _DIVERGENT_FLOOR_V,
-        )
-    assert candidate >= _DIVERGENT_AMPLITUDE_V, "iteration would have returned a cut"
-    # ... and one more round flips the answer, which is the whole objection.
-    fraction = max(0.0, 1.0 - (candidate / _DIVERGENT_AMPLITUDE_V))
-    candidate = max(
-        (_DIVERGENT_OFFSET_V + _DIVERGENT_SHIFT_PER_FRACTION * fraction) / 0.9,
-        _DIVERGENT_FLOOR_V,
-    )
-    assert candidate < _DIVERGENT_AMPLITUDE_V
-
-
 def test_an_offset_past_the_keep_fraction_of_the_span_has_no_safe_cut():
     """The flat branch: no shift at all, but the target is simply too far out."""
     assert min_safe_amplitude_v(0.2, 0.19, 0.0, 0.01) is None
@@ -392,7 +482,12 @@ def test_an_offset_past_the_keep_fraction_of_the_span_has_no_safe_cut():
 
 
 def test_a_refusal_names_the_step_allowance_when_the_rails_are_far_away():
-    settings = _settings(half_range_sweep_v=0.001524, max_center_step_signal_widths=1.0)
+    # The largest h the settings admit: the stress this case wants, a shift
+    # coefficient (h * amplitude) that dominates the step allowance.
+    settings = _settings(
+        half_range_sweep_v=0.001524, max_center_step_signal_widths=1.0,
+        hysteresis_per_volt_lower=0.5,
+    )
     step = plan_refinement_step(
         settings,
         center_v=0.4047675963415047,
@@ -401,7 +496,6 @@ def test_a_refusal_names_the_step_allowance_when_the_rails_are_far_away():
         sideband_offset_v=0.030142045807807445,
         detector="strict",
         trace_length=2048,
-        shift_per_fraction=_DIVERGENT_SHIFT_PER_FRACTION,
     )
     if step.action == "refuse":
         assert "sweep rails" not in step.reason, step.reason

@@ -4,11 +4,16 @@ import numpy as np
 import pytest
 
 from app.auto_lock_scan import (
+    AutoLockScanResult,
     AutoLockScanSettings,
     calibrate_auto_lock_settings,
     feature_resolution_samples,
+    find_auto_lock_candidates,
+    find_coarse_auto_lock_candidates,
     find_coarse_auto_lock_target,
     find_auto_lock_target,
+    find_plausible_coarse_candidates,
+    suppress_duplicate_candidates,
     _sideband_offset_pts,
     max_lockable_amplitude_v,
     scan_too_wide_to_lock,
@@ -892,3 +897,310 @@ def test_the_default_lock_width_is_three_signal_widths_of_centre_travel():
     assert max_lockable_amplitude_v(settings, measured_sideband_v / 2) == pytest.approx(
         goal / 2
     )
+
+
+# ------------------------------------- find_auto_lock_candidates (all candidates)
+#
+# find_auto_lock_candidates is THE detector; find_auto_lock_target is a thin
+# backward-compatible wrapper around it (candidates[0]). These tests cover the
+# multi-candidate contract (C1 in the shared serrodyne spec) and pin that the
+# wrapper's behaviour has not moved.
+
+
+def _pdh_feature(
+    n, center, weight, width=0.02, sb_off=0.12, carrier_amp=0.4, sideband_amp=0.15
+):
+    """A PDH triplet (carrier + symmetric +/-sb_off sidebands) scaled by ``weight``.
+
+    Several of these at well-separated centers give the detector multiple
+    identical-morphology candidates that differ only in strength -- exactly
+    what a serrodyne order comparison needs to distinguish via feature_amplitude.
+    """
+    return (
+        _dispersive(n, amplitude=weight * carrier_amp, width=width, center=center)
+        + _dispersive(
+            n, amplitude=-weight * sideband_amp, width=width, center=center - sb_off
+        )
+        + _dispersive(
+            n, amplitude=-weight * sideband_amp, width=width, center=center + sb_off
+        )
+    )
+
+
+_MULTI_CANDIDATE_CENTERS = (-0.6, 0.0, 0.6)
+_MULTI_CANDIDATE_WEIGHTS = (1.0, 2.0, 3.0)
+_MULTI_CANDIDATE_SB_OFF = 0.12
+_MULTI_CANDIDATE_SETTINGS = AutoLockScanSettings(
+    signal_type="pdh",
+    half_range_sweep_v=0.05,
+    error_min=0.02,
+    symmetry_min=0.2,
+    min_amplitude=0.01,
+)
+
+
+def _multi_candidate_trace(n=2048):
+    trace = np.zeros(n)
+    for center, weight in zip(_MULTI_CANDIDATE_CENTERS, _MULTI_CANDIDATE_WEIGHTS):
+        trace = trace + _pdh_feature(
+            n, center, weight, sb_off=_MULTI_CANDIDATE_SB_OFF
+        )
+    return trace
+
+
+def _multi_candidate_kwargs(trace):
+    return dict(
+        error_trace_v=trace,
+        monitor_trace_v=None,
+        sweep_center_v=0.0,
+        sweep_amplitude_v=1.0,
+        settings=_MULTI_CANDIDATE_SETTINGS,
+        preferred_slope_rising=True,
+        modulation_frequency_hz=25.0e6,
+    )
+
+
+def test_multiple_accepted_candidates_are_returned_sorted_by_score():
+    trace = _multi_candidate_trace()
+    candidates = find_auto_lock_candidates(**_multi_candidate_kwargs(trace))
+    assert len(candidates) == len(_MULTI_CANDIDATE_WEIGHTS)
+    scores = [c.score for c in candidates]
+    assert scores == sorted(scores, reverse=True)
+    # Strongest feature (weight 3.0, centered at +0.6) scores highest.
+    assert candidates[0].target_voltage == pytest.approx(0.6, abs=0.05)
+
+
+def test_find_auto_lock_target_matches_the_best_candidate():
+    """Regression: the backward-compatible wrapper returns candidates[0] exactly."""
+    trace = _multi_candidate_trace()
+    kwargs = _multi_candidate_kwargs(trace)
+    candidates = find_auto_lock_candidates(**kwargs)
+    target = find_auto_lock_target(**kwargs)
+    assert target == candidates[0]
+
+
+def test_no_candidates_raises_the_same_error_as_find_auto_lock_target():
+    n = 2048
+    error = 0.003 * np.sin(np.linspace(0.0, 8.0 * np.pi, n))
+    settings = AutoLockScanSettings()
+    kwargs = dict(
+        error_trace_v=error,
+        monitor_trace_v=None,
+        sweep_center_v=0.0,
+        sweep_amplitude_v=1.0,
+        settings=settings,
+    )
+    with pytest.raises(ValueError, match="min_amplitude|lockable signal") as target_exc:
+        find_auto_lock_target(**kwargs)
+    with pytest.raises(ValueError, match="min_amplitude|lockable signal") as candidates_exc:
+        find_auto_lock_candidates(**kwargs)
+    assert str(target_exc.value) == str(candidates_exc.value)
+
+
+def test_feature_amplitude_scales_linearly_with_feature_weight_independent_of_score():
+    trace = _multi_candidate_trace()
+    candidates = find_auto_lock_candidates(**_multi_candidate_kwargs(trace))
+    by_voltage = {round(c.target_voltage, 1): c for c in candidates}
+    amp_at = {
+        center: by_voltage[round(center, 1)].feature_amplitude
+        for center in _MULTI_CANDIDATE_CENTERS
+    }
+    weight_at = dict(zip(_MULTI_CANDIDATE_CENTERS, _MULTI_CANDIDATE_WEIGHTS))
+
+    # feature_amplitude / weight is constant across candidates (linear scaling).
+    ratios = [amp_at[c] / weight_at[c] for c in _MULTI_CANDIDATE_CENTERS]
+    assert ratios[0] == pytest.approx(ratios[1], rel=0.05)
+    assert ratios[1] == pytest.approx(ratios[2], rel=0.05)
+
+    # Independent of score: score also folds in the weaker-lobe bonus and is not
+    # proportional to feature_amplitude the same way across candidates -- in
+    # particular feature_amplitude must not just equal score.
+    for c in candidates:
+        assert c.feature_amplitude != pytest.approx(c.score)
+
+
+def test_sideband_offset_samples_matches_the_known_spacing():
+    trace = _multi_candidate_trace()
+    candidates = find_auto_lock_candidates(**_multi_candidate_kwargs(trace))
+    n = 2048
+    expected_samples = _MULTI_CANDIDATE_SB_OFF * (n - 1) / 2.0
+    for c in candidates:
+        assert c.sideband_offset_samples is not None
+        assert c.sideband_offset_samples == pytest.approx(expected_samples, rel=0.1)
+
+
+def test_crossing_index_and_monitor_contrast_reported():
+    n = 2048
+    x = np.linspace(-1.0, 1.0, n)
+    error = _dispersive(n, amplitude=0.3, width=0.05)
+    monitor = 0.7 * np.exp(-0.5 * (x / 0.1) ** 2)  # transmission peak at center
+    candidates = find_auto_lock_candidates(
+        error_trace_v=error,
+        monitor_trace_v=monitor,
+        sweep_center_v=0.0,
+        sweep_amplitude_v=1.0,
+        settings=AutoLockScanSettings(),
+        preferred_slope_rising=True,
+    )
+    assert len(candidates) == 1
+    best = candidates[0]
+    assert best.crossing_index == pytest.approx(best.target_index, abs=1.0)
+    assert best.monitor_contrast is not None
+    assert best.monitor_contrast > 0.0
+
+
+# ------------------------------- find_coarse_auto_lock_candidates (fix #2) -
+#
+# find_coarse_auto_lock_target used to wrap the single best-score extrema
+# pair, so a caller who wanted a *specific* serrodyne order (several
+# identical-morphology PDH features present, strict detector rejecting the
+# frame) had nothing to choose from. find_coarse_auto_lock_candidates exposes
+# every accepted pair; find_coarse_auto_lock_target becomes its
+# backward-compatible best-score wrapper (candidates[0]).
+
+
+def test_find_coarse_auto_lock_target_matches_the_best_candidate():
+    """Regression: the backward-compatible wrapper returns candidates[0] exactly."""
+    trace = _multi_candidate_trace()
+    kwargs = _multi_candidate_kwargs(trace)
+    candidates = find_coarse_auto_lock_candidates(**kwargs)
+    target = find_coarse_auto_lock_target(**kwargs)
+    assert target == candidates[0]
+
+
+def test_coarse_candidates_include_every_accepted_feature():
+    """Two coarse-only features (well-resolved sidebands) both appear in the
+    candidate list, not just the higher-scoring one -- this is what lets a
+    staged auto-lock caller pick the desired serrodyne order even while the
+    strict detector still rejects the frame."""
+    n = 2048
+    trace = (
+        _pdh_feature(n, center=-0.5, weight=1.0, sb_off=_MULTI_CANDIDATE_SB_OFF)
+        + _pdh_feature(n, center=0.5, weight=2.5, sb_off=_MULTI_CANDIDATE_SB_OFF)
+    )
+    candidates = find_coarse_auto_lock_candidates(
+        error_trace_v=trace,
+        monitor_trace_v=None,
+        sweep_center_v=0.0,
+        sweep_amplitude_v=1.0,
+        settings=_MULTI_CANDIDATE_SETTINGS,
+        preferred_slope_rising=True,
+        modulation_frequency_hz=25.0e6,
+    )
+    assert len(candidates) == 2
+    voltages = sorted(c.result.target_voltage for c in candidates)
+    assert voltages[0] == pytest.approx(-0.5, abs=0.05)
+    assert voltages[1] == pytest.approx(0.5, abs=0.05)
+    # Sorted by descending score, and the weaker (desired, lower-score)
+    # feature is still present -- never dropped in favour of the winner.
+    scores = [c.result.score for c in candidates]
+    assert scores == sorted(scores, reverse=True)
+    # Every accepted candidate carries feature_amplitude/crossing_index too
+    # (spec C1/C2 parity), not left at their AutoLockScanResult defaults.
+    for c in candidates:
+        assert c.result.feature_amplitude > 0.0
+        assert c.result.crossing_index == pytest.approx(c.result.target_index, abs=1.0)
+
+
+def test_coarse_candidates_deduplicate_the_same_crossing_across_scales():
+    """A single strong feature is found at more than one smoothing scale
+    (width in (1, 3, 5)) but must be reported once, at its best-scoring scale."""
+    n = 2048
+    trace = _pdh_feature(n, center=0.0, weight=2.0, width=0.03, sb_off=0.2)
+    candidates = find_coarse_auto_lock_candidates(
+        error_trace_v=trace,
+        monitor_trace_v=None,
+        sweep_center_v=0.0,
+        sweep_amplitude_v=1.0,
+        settings=_MULTI_CANDIDATE_SETTINGS,
+        preferred_slope_rising=True,
+        modulation_frequency_hz=25.0e6,
+    )
+    target_indices = [c.result.target_index for c in candidates]
+    assert len(target_indices) == len(set(target_indices))
+
+
+# ---------------------------------------------------------------------------
+# Candidate menus for serrodyne-order selection: one entry per physical
+# feature, never a PDH sideband, best-score candidate unchanged.
+# ---------------------------------------------------------------------------
+
+def _falling_pdh_triplet(n: int, center: float, *, weight: float, width: float = 6.0,
+                 sideband: float = 60.0) -> np.ndarray:
+    # Carrier with a FALLING zero crossing, sidebands with rising crossings.
+    x = np.arange(n, dtype=float)
+
+    def disp(u: np.ndarray) -> np.ndarray:
+        return -u / (1.0 + (u / width) ** 2) / width
+
+    return 0.4 * weight * (
+        disp(x - center) - 0.5 * disp(x - center - sideband) - 0.5 * disp(x - center + sideband)
+    )
+
+
+def _multi_order_trace(noise: float, seed: int) -> np.ndarray:
+    n = 2048
+    rng = np.random.default_rng(seed)
+    return (
+        _falling_pdh_triplet(n, 700, weight=1.0)
+        + _falling_pdh_triplet(n, 1300, weight=0.5)
+        + noise * rng.standard_normal(n)
+    )
+
+
+@pytest.mark.parametrize("noise", [0.0, 0.002, 0.01])
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_strict_candidates_hold_one_entry_per_feature(noise, seed):
+    trace = _multi_order_trace(noise, seed)
+    kwargs = dict(
+        error_trace_v=trace, monitor_trace_v=None, sweep_center_v=0.0,
+        sweep_amplitude_v=1.0, settings=AutoLockScanSettings(),
+        preferred_slope_rising=False,
+    )
+    candidates = find_auto_lock_candidates(**kwargs)
+    positions = sorted(c.target_index for c in candidates)
+    assert positions == [700, 1300] or (
+        len(positions) == 2 and abs(positions[0] - 700) <= 1 and abs(positions[1] - 1300) <= 1
+    )
+    assert find_auto_lock_target(**kwargs).target_index == candidates[0].target_index
+
+
+def test_suppression_keeps_the_best_and_never_merges_opposite_slopes():
+    def result(idx: float, score: float, rising: bool) -> AutoLockScanResult:
+        return AutoLockScanResult(
+            target_index=int(idx), target_voltage=0.0, target_slope_rising=rising,
+            score=score, left_excursion=0.1, right_excursion=0.1, pair_excursion=0.2,
+            symmetry=1.0, monitor_level=None, hz_per_v=None, sideband_offset_v=None,
+            crossing_index=float(idx),
+        )
+
+    ranked = [result(100, 5.0, True), result(104, 4.0, True), result(103, 3.0, False),
+              result(300, 2.0, True)]
+    kept = suppress_duplicate_candidates(ranked, window_samples=10)
+    assert [(r.target_index, r.target_slope_rising) for r in kept] == [
+        (100, True), (103, False), (300, True)
+    ]
+
+
+@pytest.mark.parametrize("noise", [0.0, 0.002, 0.01])
+def test_plausible_coarse_candidates_exclude_sidebands_and_duplicates(noise):
+    trace = _multi_order_trace(noise, 7)
+    kwargs = dict(
+        error_trace_v=trace, monitor_trace_v=None, sweep_center_v=0.0,
+        sweep_amplitude_v=1.0, settings=AutoLockScanSettings(),
+        preferred_slope_rising=False,
+    )
+    plausible = find_plausible_coarse_candidates(**kwargs)
+    positions = [c.result.target_index for c in plausible]
+    # Both real carriers are offered, strongest first ...
+    assert abs(positions[0] - 700) <= 1
+    assert any(abs(p - 1300) <= 1 for p in positions)
+    # ... never one of their (opposite-slope) sidebands ...
+    for sideband in (640, 760, 1240, 1360):
+        assert all(abs(p - sideband) > 3 for p in positions)
+    # ... every entry has the measured carrier slope, and no feature twice.
+    assert all(c.result.target_slope_rising is False for c in plausible)
+    assert len(positions) == len({round(p / 20) for p in positions})
+    assert len(plausible) <= 8
+    # The one-shot coarse tracker's own choice is unchanged by this filter.
+    assert abs(find_coarse_auto_lock_target(**kwargs).result.target_index - 700) <= 1

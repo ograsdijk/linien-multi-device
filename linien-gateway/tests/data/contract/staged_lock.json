@@ -1,0 +1,134 @@
+{
+ "crossing_index": 255.5140858,
+ "detail": "Staged auto-lock started.",
+ "discriminator_slope_v_per_mhz": 0.1402154154,
+ "feature_amplitude": 0.5594222571,
+ "handover_command_timing": null,
+ "hysteresis": {
+  "applied_window_v": 0.03055614652,
+  "selection_window": {
+   "applied_window_v": 0.03055614652,
+   "base_tolerance_v": 0.01855614652,
+   "cap_source": "sideband_spacing",
+   "cap_window_v": 0.0801369863,
+   "extra_tolerance_applied_v": 0.012,
+   "extra_tolerance_capped": false,
+   "extra_tolerance_requested_v": 0.012,
+   "sideband_offset_v": 0.1001712329
+  }
+ },
+ "hz_per_v": 159726495.7,
+ "left_excursion": 0.2578119316,
+ "lock_acquisition_id": "LOCK_ACQUISITION_ID",
+ "monitor_contrast": null,
+ "monitor_level": null,
+ "pair_excursion": 0.5530732815,
+ "refinement": {
+  "attempted": true,
+  "final_amplitude_v": 0.5625,
+  "final_center_v": 0.2415917169,
+  "original_amplitude_v": 1.0,
+  "original_center_v": 0.0,
+  "restored": false,
+  "stages": [
+   {
+    "hysteresis": {
+     "before_v": 0.299250733,
+     "delta_lower_v": 0.4420152825,
+     "h_per_volt": 0.085,
+     "measured_shift_v": -0.03750751918,
+     "new_geometry": {
+      "amplitude_v": 0.75,
+      "center_v": 0.1920152825
+     },
+     "old_geometry": {
+      "amplitude_v": 1.0,
+      "center_v": 0.0
+     },
+     "predicted_shift_v": -0.03757129901,
+     "residual_v": 6.377983362e-05,
+     "selection_window": {
+      "applied_window_v": 0.03363022924,
+      "base_tolerance_v": 0.02163022924,
+      "cap_source": "sideband_spacing",
+      "cap_window_v": 0.08101761252,
+      "extra_tolerance_applied_v": 0.012,
+      "extra_tolerance_capped": false,
+      "extra_tolerance_requested_v": 0.012,
+      "sideband_offset_v": 0.1012720157
+     },
+     "tolerance_v": 0.02163022924
+    },
+    "kind": "narrow",
+    "stage_index": 1
+   },
+   {
+    "hysteresis": {
+     "before_v": 0.2617432139,
+     "delta_lower_v": 0.2370764345,
+     "h_per_volt": 0.085,
+     "measured_shift_v": -0.02012048622,
+     "new_geometry": {
+      "amplitude_v": 0.5625,
+      "center_v": 0.2415917169
+     },
+     "old_geometry": {
+      "amplitude_v": 0.75,
+      "center_v": 0.1920152825
+     },
+     "predicted_shift_v": -0.02015149693,
+     "residual_v": 3.101071281e-05,
+     "selection_window": {
+      "applied_window_v": 0.03055614652,
+      "base_tolerance_v": 0.01855614652,
+      "cap_source": "sideband_spacing",
+      "cap_window_v": 0.0801369863,
+      "extra_tolerance_applied_v": 0.012,
+      "extra_tolerance_capped": false,
+      "extra_tolerance_requested_v": 0.012,
+      "sideband_offset_v": 0.1001712329
+     },
+     "tolerance_v": 0.01855614652
+    },
+    "kind": "narrow",
+    "stage_index": 2
+   },
+   {
+    "acceptance_passed": true,
+    "acceptance_policy": "one_shot_configured_handover_rate_projection",
+    "amplitude_v": 0.5625,
+    "capture_tolerance_v": 0.01,
+    "center_v": 0.2415917169,
+    "configured_handover_s": 0.3,
+    "consistent": true,
+    "detector": "strict",
+    "drift_rate_v_s": 0.0,
+    "first_observed_at": 0.0,
+    "first_target_voltage_v": 0.2416227277,
+    "geometry_change_timestamp_source": "post_settle_freshness_timestamp_fallback",
+    "handover_duration_source": "configured_assumption_not_measured",
+    "kind": "final_verify",
+    "last_geometry_change_at": 0.0,
+    "observation_interval_s": 0.0,
+    "pair_displacement_within_capture_window": true,
+    "predicted_motion_during_configured_handover_v": 0.0,
+    "resolution_samples": 0.0,
+    "second_observed_at": 0.0,
+    "second_target_voltage_v": 0.2416227277,
+    "signed_drift_v": 0.0,
+    "time_since_last_geometry_change_s": 0.0,
+    "verify_amplitude_v": 0.5625,
+    "verify_center_v": 0.2415917169
+   }
+  ],
+  "trigger": "staged"
+ },
+ "right_excursion": 0.2952613499,
+ "score": 0.6175262644,
+ "sideband_offset_samples": 45.5,
+ "sideband_offset_v": 0.1001712329,
+ "symmetry": 0.8731651865,
+ "target_index": 256,
+ "target_slope_rising": true,
+ "target_voltage": 0.2416227277
+}

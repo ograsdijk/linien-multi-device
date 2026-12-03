@@ -1,0 +1,1969 @@
+{
+ "geometry_dependent_position": {
+  "calls": [
+   [
+    "strict",
+    0.046944700461,
+    0.5
+   ],
+   [
+    "coarse",
+    0.046944700461,
+    0.5
+   ],
+   [
+    "strict",
+    0.093894009217,
+    0.375
+   ],
+   [
+    "coarse",
+    0.093894009217,
+    0.375
+   ],
+   [
+    "strict",
+    0.086549539171,
+    0.28125
+   ],
+   [
+    "strict",
+    0.081041186636,
+    0.2109375
+   ],
+   [
+    "strict",
+    0.077677419355,
+    0.168
+   ],
+   [
+    "strict",
+    0.077677419355,
+    0.168
+   ],
+   [
+    "strict",
+    0.077677419355,
+    0.168
+   ]
+  ],
+  "refinement": {
+   "attempted": true,
+   "final_amplitude_v": 0.168,
+   "final_center_v": 0.077677419355,
+   "initial_resolution_samples": 1.5,
+   "original_amplitude_v": 1.0,
+   "original_center_v": 0.0,
+   "restored": false,
+   "stages": [
+    {
+     "amplitude_v": 1.0,
+     "center_v": 0.0,
+     "detector": "coarse",
+     "kind": "initial",
+     "metrics": null,
+     "resolution_samples": 1.5,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.155
+    },
+    {
+     "amplitude_v": 0.5,
+     "bounds": {
+      "centre_budget_v": 0.046944700461,
+      "edge_fraction": 0.155,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.009055299539,
+      "predicted_target_v": 0.108509700461,
+      "rail_v": 0.5,
+      "scheduled_v": 0.5,
+      "shift_capped_v": 0.5
+     },
+     "center_shift_v": 0.046944700461,
+     "center_v": 0.046944700461,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.155,
+      "delta_lower_v": 0.546944700461,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.046490299539,
+      "new_geometry": {
+       "amplitude_v": 0.5,
+       "center_v": 0.046944700461
+      },
+      "old_geometry": {
+       "amplitude_v": 1.0,
+       "center_v": 0.0
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.046490299539,
+      "residual_v": 0.0,
+      "tolerance_v": 0.023204170507,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 3.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.108509700461,
+     "width_shift_v": 0.046490299539
+    },
+    {
+     "amplitude_v": 0.375,
+     "bounds": {
+      "centre_budget_v": 0.053420760369,
+      "edge_fraction": 0.12313,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.002579239631,
+      "predicted_target_v": 0.093894009217,
+      "rail_v": 0.625,
+      "scheduled_v": 0.375,
+      "shift_capped_v": 0.375
+     },
+     "center_shift_v": 0.046949308756,
+     "center_v": 0.093894009217,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.108509700461,
+      "delta_lower_v": 0.171949308756,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.014615691244,
+      "new_geometry": {
+       "amplitude_v": 0.375,
+       "center_v": 0.093894009217
+      },
+      "old_geometry": {
+       "amplitude_v": 0.5,
+       "center_v": 0.046944700461
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.014615691244,
+      "residual_v": -0.0,
+      "tolerance_v": 0.017579239631,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 3.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.093894009217,
+     "width_shift_v": 0.014615691244
+    },
+    {
+     "amplitude_v": 0.28125,
+     "bounds": {
+      "centre_budget_v": 0.054703917051,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.001296082949,
+      "predicted_target_v": 0.086549539171,
+      "rail_v": 0.71875,
+      "scheduled_v": 0.28125,
+      "shift_capped_v": 0.28125
+     },
+     "center_shift_v": 0.007344470046,
+     "center_v": 0.086549539171,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": 0.093894009217,
+      "delta_lower_v": 0.086405529954,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.007344470046,
+      "new_geometry": {
+       "amplitude_v": 0.28125,
+       "center_v": 0.086549539171
+      },
+      "old_geometry": {
+       "amplitude_v": 0.375,
+       "center_v": 0.093894009217
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.007344470046,
+      "residual_v": 0.0,
+      "tolerance_v": 0.016296082949,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 11.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.086549539171,
+     "width_shift_v": 0.007344470046
+    },
+    {
+     "amplitude_v": 0.2109375,
+     "bounds": {
+      "centre_budget_v": 0.055027937788,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.000972062212,
+      "predicted_target_v": 0.081041186636,
+      "rail_v": 0.7890625,
+      "scheduled_v": 0.2109375,
+      "shift_capped_v": 0.2109375
+     },
+     "center_shift_v": 0.005508352535,
+     "center_v": 0.081041186636,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": 0.086549539171,
+      "delta_lower_v": 0.064804147465,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.005508352535,
+      "new_geometry": {
+       "amplitude_v": 0.2109375,
+       "center_v": 0.081041186636
+      },
+      "old_geometry": {
+       "amplitude_v": 0.28125,
+       "center_v": 0.086549539171
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.005508352535,
+      "residual_v": -0.0,
+      "tolerance_v": 0.015972062212,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 11.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.081041186636,
+     "width_shift_v": 0.005508352535
+    },
+    {
+     "amplitude_v": 0.168,
+     "bounds": {
+      "centre_budget_v": 0.052140769009,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.000593605991,
+      "predicted_target_v": 0.077677419355,
+      "rail_v": 0.832,
+      "scheduled_v": 0.158203125,
+      "shift_capped_v": 0.158203125
+     },
+     "center_shift_v": 0.003363767281,
+     "center_v": 0.077677419355,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": 0.081041186636,
+      "delta_lower_v": 0.039573732719,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.003363767281,
+      "new_geometry": {
+       "amplitude_v": 0.168,
+       "center_v": 0.077677419355
+      },
+      "old_geometry": {
+       "amplitude_v": 0.2109375,
+       "center_v": 0.081041186636
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.003363767281,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015593605991,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 11.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.077677419355,
+     "width_shift_v": 0.003363767281
+    },
+    {
+     "acceptance_passed": true,
+     "acceptance_policy": "one_shot_configured_handover_rate_projection",
+     "amplitude_v": 0.168,
+     "capture_tolerance_v": 0.0056,
+     "center_v": 0.077677419355,
+     "configured_handover_s": 0.3,
+     "consistent": true,
+     "detector": "strict",
+     "first_target_voltage_v": 0.077677419355,
+     "geometry_change_timestamp_source": "post_settle_freshness_timestamp_fallback",
+     "handover_duration_source": "configured_assumption_not_measured",
+     "kind": "final_verify",
+     "pair_displacement_within_capture_window": true,
+     "resolution_samples": 11.0,
+     "second_target_voltage_v": 0.077677419355,
+     "sideband_offset_v": 0.028,
+     "signed_drift_v": 0.0,
+     "target_voltage": 0.077677419355,
+     "verify_amplitude_v": 0.168,
+     "verify_center_v": 0.077677419355
+    }
+   ],
+   "trigger": "under_resolved"
+  },
+  "result": {
+   "crossing_index": 0.0,
+   "discriminator_slope_v_per_mhz": null,
+   "feature_amplitude": 0.0,
+   "hz_per_v": null,
+   "left_excursion": 0.15,
+   "monitor_contrast": null,
+   "monitor_level": null,
+   "pair_excursion": 0.31,
+   "right_excursion": 0.16,
+   "score": 0.9,
+   "sideband_offset_samples": null,
+   "sideband_offset_v": 0.028,
+   "symmetry": 0.94,
+   "target_index": 1024,
+   "target_slope_rising": true,
+   "target_voltage": 0.077677419355
+  },
+  "writes": [
+   [
+    0.046944700461,
+    0.5
+   ],
+   [
+    0.093894009217,
+    0.375
+   ],
+   [
+    0.086549539171,
+    0.28125
+   ],
+   [
+    0.081041186636,
+    0.2109375
+   ],
+   [
+    0.077677419355,
+    0.168
+   ]
+  ]
+ },
+ "multi_feature": {
+  "calls": [
+   [
+    "strict",
+    0.046599078341,
+    0.5
+   ],
+   [
+    "coarse",
+    0.046599078341,
+    0.5
+   ],
+   [
+    "strict",
+    0.099669032258,
+    0.375
+   ],
+   [
+    "strict",
+    0.109591013825,
+    0.28125
+   ],
+   [
+    "strict",
+    0.10408266129,
+    0.2109375
+   ],
+   [
+    "strict",
+    0.100718894009,
+    0.168
+   ],
+   [
+    "strict",
+    0.100718894009,
+    0.168
+   ],
+   [
+    "strict",
+    0.100718894009,
+    0.168
+   ]
+  ],
+  "refinement": {
+   "attempted": true,
+   "final_amplitude_v": 0.168,
+   "final_center_v": 0.100718894009,
+   "initial_resolution_samples": 2.0,
+   "original_amplitude_v": 1.0,
+   "original_center_v": 0.0,
+   "restored": false,
+   "stages": [
+    {
+     "amplitude_v": 1.0,
+     "center_v": 0.0,
+     "detector": "coarse",
+     "kind": "initial",
+     "metrics": null,
+     "resolution_samples": 2.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.18
+    },
+    {
+     "amplitude_v": 0.5,
+     "bounds": {
+      "centre_budget_v": 0.046599078341,
+      "edge_fraction": 0.18,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.009400921659,
+      "predicted_target_v": 0.133539078341,
+      "rail_v": 0.5,
+      "scheduled_v": 0.5,
+      "shift_capped_v": 0.5
+     },
+     "center_shift_v": 0.046599078341,
+     "center_v": 0.046599078341,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.18,
+      "delta_lower_v": 0.546599078341,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.046460921659,
+      "new_geometry": {
+       "amplitude_v": 0.5,
+       "center_v": 0.046599078341
+      },
+      "old_geometry": {
+       "amplitude_v": 1.0,
+       "center_v": 0.0
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.046460921659,
+      "residual_v": -0.0,
+      "tolerance_v": 0.023198986175,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {
+      "decoy_score": 5.0
+     },
+     "resolution_samples": 4.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.133539078341,
+     "width_shift_v": 0.046460921659
+    },
+    {
+     "amplitude_v": 0.375,
+     "bounds": {
+      "centre_budget_v": 0.053069953917,
+      "edge_fraction": 0.17388,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.002930046083,
+      "predicted_target_v": 0.118403132258,
+      "rail_v": 0.625,
+      "scheduled_v": 0.375,
+      "shift_capped_v": 0.375
+     },
+     "center_shift_v": 0.053069953917,
+     "center_v": 0.099669032258,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": 0.133539078341,
+      "delta_lower_v": 0.178069953917,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.015135946083,
+      "new_geometry": {
+       "amplitude_v": 0.375,
+       "center_v": 0.099669032258
+      },
+      "old_geometry": {
+       "amplitude_v": 0.5,
+       "center_v": 0.046599078341
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.015135946083,
+      "residual_v": 0.0,
+      "tolerance_v": 0.017671049309,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 10.5,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.118403132258,
+     "width_shift_v": 0.015135946083
+    },
+    {
+     "amplitude_v": 0.28125,
+     "bounds": {
+      "centre_budget_v": 0.054444920276,
+      "edge_fraction": 0.0499576,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.001555079724,
+      "predicted_target_v": 0.109591013825,
+      "rail_v": 0.71875,
+      "scheduled_v": 0.28125,
+      "shift_capped_v": 0.28125
+     },
+     "center_shift_v": 0.009921981567,
+     "center_v": 0.109591013825,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": 0.118403132258,
+      "delta_lower_v": 0.103671981567,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.008812118433,
+      "new_geometry": {
+       "amplitude_v": 0.28125,
+       "center_v": 0.109591013825
+      },
+      "old_geometry": {
+       "amplitude_v": 0.375,
+       "center_v": 0.099669032258
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.008812118433,
+      "residual_v": -0.0,
+      "tolerance_v": 0.016555079724,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 10.5,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.109591013825,
+     "width_shift_v": 0.008812118433
+    },
+    {
+     "amplitude_v": 0.2109375,
+     "bounds": {
+      "centre_budget_v": 0.055027937788,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.000972062212,
+      "predicted_target_v": 0.10408266129,
+      "rail_v": 0.7890625,
+      "scheduled_v": 0.2109375,
+      "shift_capped_v": 0.2109375
+     },
+     "center_shift_v": 0.005508352535,
+     "center_v": 0.10408266129,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": 0.109591013825,
+      "delta_lower_v": 0.064804147465,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.005508352535,
+      "new_geometry": {
+       "amplitude_v": 0.2109375,
+       "center_v": 0.10408266129
+      },
+      "old_geometry": {
+       "amplitude_v": 0.28125,
+       "center_v": 0.109591013825
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.005508352535,
+      "residual_v": -0.0,
+      "tolerance_v": 0.015972062212,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 10.5,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.10408266129,
+     "width_shift_v": 0.005508352535
+    },
+    {
+     "amplitude_v": 0.168,
+     "bounds": {
+      "centre_budget_v": 0.052140769009,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.000593605991,
+      "predicted_target_v": 0.100718894009,
+      "rail_v": 0.832,
+      "scheduled_v": 0.158203125,
+      "shift_capped_v": 0.158203125
+     },
+     "center_shift_v": 0.003363767281,
+     "center_v": 0.100718894009,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": 0.10408266129,
+      "delta_lower_v": 0.039573732719,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.003363767281,
+      "new_geometry": {
+       "amplitude_v": 0.168,
+       "center_v": 0.100718894009
+      },
+      "old_geometry": {
+       "amplitude_v": 0.2109375,
+       "center_v": 0.10408266129
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.003363767281,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015593605991,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 10.5,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.100718894009,
+     "width_shift_v": 0.003363767281
+    },
+    {
+     "acceptance_passed": true,
+     "acceptance_policy": "one_shot_configured_handover_rate_projection",
+     "amplitude_v": 0.168,
+     "capture_tolerance_v": 0.0056,
+     "center_v": 0.100718894009,
+     "configured_handover_s": 0.3,
+     "consistent": true,
+     "detector": "strict",
+     "first_target_voltage_v": 0.100718894009,
+     "geometry_change_timestamp_source": "post_settle_freshness_timestamp_fallback",
+     "handover_duration_source": "configured_assumption_not_measured",
+     "kind": "final_verify",
+     "pair_displacement_within_capture_window": true,
+     "resolution_samples": 10.5,
+     "second_target_voltage_v": 0.100718894009,
+     "sideband_offset_v": 0.028,
+     "signed_drift_v": 0.0,
+     "target_voltage": 0.100718894009,
+     "verify_amplitude_v": 0.168,
+     "verify_center_v": 0.100718894009
+    }
+   ],
+   "trigger": "under_resolved"
+  },
+  "result": {
+   "crossing_index": 0.0,
+   "discriminator_slope_v_per_mhz": null,
+   "feature_amplitude": 0.0,
+   "hz_per_v": null,
+   "left_excursion": 0.15,
+   "monitor_contrast": null,
+   "monitor_level": null,
+   "pair_excursion": 0.31,
+   "right_excursion": 0.16,
+   "score": 0.9,
+   "sideband_offset_samples": null,
+   "sideband_offset_v": 0.028,
+   "symmetry": 0.94,
+   "target_index": 1024,
+   "target_slope_rising": true,
+   "target_voltage": 0.100718894009
+  },
+  "writes": [
+   [
+    0.046599078341,
+    0.5
+   ],
+   [
+    0.099669032258,
+    0.375
+   ],
+   [
+    0.109591013825,
+    0.28125
+   ],
+   [
+    0.10408266129,
+    0.2109375
+   ],
+   [
+    0.100718894009,
+    0.168
+   ]
+  ]
+ },
+ "several_narrowing_stages": {
+  "calls": [
+   [
+    "strict",
+    0.006912442396,
+    0.5
+   ],
+   [
+    "coarse",
+    0.006912442396,
+    0.5
+   ],
+   [
+    "strict",
+    -0.002880184332,
+    0.375
+   ],
+   [
+    "coarse",
+    -0.002880184332,
+    0.375
+   ],
+   [
+    "strict",
+    -0.010224654378,
+    0.28125
+   ],
+   [
+    "strict",
+    -0.015733006912,
+    0.2109375
+   ],
+   [
+    "strict",
+    -0.019096774194,
+    0.168
+   ],
+   [
+    "strict",
+    -0.019096774194,
+    0.168
+   ],
+   [
+    "strict",
+    -0.019096774194,
+    0.168
+   ]
+  ],
+  "refinement": {
+   "attempted": true,
+   "final_amplitude_v": 0.168,
+   "final_center_v": -0.019096774194,
+   "initial_resolution_samples": 1.5,
+   "original_amplitude_v": 1.0,
+   "original_center_v": 0.0,
+   "restored": false,
+   "stages": [
+    {
+     "amplitude_v": 1.0,
+     "center_v": 0.0,
+     "detector": "coarse",
+     "kind": "initial",
+     "metrics": null,
+     "resolution_samples": 1.5,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.05
+    },
+    {
+     "amplitude_v": 0.5,
+     "bounds": {
+      "centre_budget_v": 0.048396313364,
+      "edge_fraction": 0.05,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.007603686636,
+      "predicted_target_v": 0.006912442396,
+      "rail_v": 0.5,
+      "scheduled_v": 0.5,
+      "shift_capped_v": 0.5
+     },
+     "center_shift_v": 0.006912442396,
+     "center_v": 0.006912442396,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.05,
+      "delta_lower_v": 0.506912442396,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.043087557604,
+      "new_geometry": {
+       "amplitude_v": 0.5,
+       "center_v": 0.006912442396
+      },
+      "old_geometry": {
+       "amplitude_v": 1.0,
+       "center_v": 0.0
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.043087557604,
+      "residual_v": 0.0,
+      "tolerance_v": 0.022603686636,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {
+      "call": 1
+     },
+     "resolution_samples": 3.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": 0.006912442396,
+     "width_shift_v": 0.043087557604
+    },
+    {
+     "amplitude_v": 0.375,
+     "bounds": {
+      "centre_budget_v": 0.054271889401,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.001728110599,
+      "predicted_target_v": -0.002880184332,
+      "rail_v": 0.625,
+      "scheduled_v": 0.375,
+      "shift_capped_v": 0.375
+     },
+     "center_shift_v": 0.009792626728,
+     "center_v": -0.002880184332,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.006912442396,
+      "delta_lower_v": 0.115207373272,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.009792626728,
+      "new_geometry": {
+       "amplitude_v": 0.375,
+       "center_v": -0.002880184332
+      },
+      "old_geometry": {
+       "amplitude_v": 0.5,
+       "center_v": 0.006912442396
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.009792626728,
+      "residual_v": -0.0,
+      "tolerance_v": 0.016728110599,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {
+      "call": 2
+     },
+     "resolution_samples": 3.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": -0.002880184332,
+     "width_shift_v": 0.009792626728
+    },
+    {
+     "amplitude_v": 0.28125,
+     "bounds": {
+      "centre_budget_v": 0.054703917051,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.001296082949,
+      "predicted_target_v": -0.010224654378,
+      "rail_v": 0.71875,
+      "scheduled_v": 0.28125,
+      "shift_capped_v": 0.28125
+     },
+     "center_shift_v": 0.007344470046,
+     "center_v": -0.010224654378,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": -0.002880184332,
+      "delta_lower_v": 0.086405529954,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.007344470046,
+      "new_geometry": {
+       "amplitude_v": 0.28125,
+       "center_v": -0.010224654378
+      },
+      "old_geometry": {
+       "amplitude_v": 0.375,
+       "center_v": -0.002880184332
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.007344470046,
+      "residual_v": 0.0,
+      "tolerance_v": 0.016296082949,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 12.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": -0.010224654378,
+     "width_shift_v": 0.007344470046
+    },
+    {
+     "amplitude_v": 0.2109375,
+     "bounds": {
+      "centre_budget_v": 0.055027937788,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.000972062212,
+      "predicted_target_v": -0.015733006912,
+      "rail_v": 0.7890625,
+      "scheduled_v": 0.2109375,
+      "shift_capped_v": 0.2109375
+     },
+     "center_shift_v": 0.005508352535,
+     "center_v": -0.015733006912,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": -0.010224654378,
+      "delta_lower_v": 0.064804147465,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.005508352535,
+      "new_geometry": {
+       "amplitude_v": 0.2109375,
+       "center_v": -0.015733006912
+      },
+      "old_geometry": {
+       "amplitude_v": 0.28125,
+       "center_v": -0.010224654378
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.005508352535,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015972062212,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 12.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": -0.015733006912,
+     "width_shift_v": 0.005508352535
+    },
+    {
+     "amplitude_v": 0.168,
+     "bounds": {
+      "centre_budget_v": 0.052140769009,
+      "edge_fraction": 0.0,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.168,
+      "hysteresis_uncertainty_v": 0.000593605991,
+      "predicted_target_v": -0.019096774194,
+      "rail_v": 0.832,
+      "scheduled_v": 0.158203125,
+      "shift_capped_v": 0.158203125
+     },
+     "center_shift_v": 0.003363767281,
+     "center_v": -0.019096774194,
+     "detector": "strict",
+     "hysteresis": {
+      "before_v": -0.015733006912,
+      "delta_lower_v": 0.039573732719,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.003363767281,
+      "new_geometry": {
+       "amplitude_v": 0.168,
+       "center_v": -0.019096774194
+      },
+      "old_geometry": {
+       "amplitude_v": 0.2109375,
+       "center_v": -0.015733006912
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.003363767281,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015593605991,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": null,
+     "resolution_samples": 12.0,
+     "sideband_offset_v": 0.028,
+     "target_voltage": -0.019096774194,
+     "width_shift_v": 0.003363767281
+    },
+    {
+     "acceptance_passed": true,
+     "acceptance_policy": "one_shot_configured_handover_rate_projection",
+     "amplitude_v": 0.168,
+     "capture_tolerance_v": 0.0056,
+     "center_v": -0.019096774194,
+     "configured_handover_s": 0.3,
+     "consistent": true,
+     "detector": "strict",
+     "first_target_voltage_v": -0.019096774194,
+     "geometry_change_timestamp_source": "post_settle_freshness_timestamp_fallback",
+     "handover_duration_source": "configured_assumption_not_measured",
+     "kind": "final_verify",
+     "pair_displacement_within_capture_window": true,
+     "resolution_samples": 12.0,
+     "second_target_voltage_v": -0.019096774194,
+     "sideband_offset_v": 0.028,
+     "signed_drift_v": 0.0,
+     "target_voltage": -0.019096774194,
+     "verify_amplitude_v": 0.168,
+     "verify_center_v": -0.019096774194
+    }
+   ],
+   "trigger": "under_resolved"
+  },
+  "result": {
+   "crossing_index": 0.0,
+   "discriminator_slope_v_per_mhz": null,
+   "feature_amplitude": 0.0,
+   "hz_per_v": null,
+   "left_excursion": 0.15,
+   "monitor_contrast": null,
+   "monitor_level": null,
+   "pair_excursion": 0.31,
+   "right_excursion": 0.16,
+   "score": 0.9,
+   "sideband_offset_samples": null,
+   "sideband_offset_v": 0.028,
+   "symmetry": 0.94,
+   "target_index": 1024,
+   "target_slope_rising": true,
+   "target_voltage": -0.019096774194
+  },
+  "writes": [
+   [
+    0.006912442396,
+    0.5
+   ],
+   [
+    -0.002880184332,
+    0.375
+   ],
+   [
+    -0.010224654378,
+    0.28125
+   ],
+   [
+    -0.015733006912,
+    0.2109375
+   ],
+   [
+    -0.019096774194,
+    0.168
+   ]
+  ]
+ },
+ "stage_budget_exhausted": {
+  "calls": [
+   [
+    "strict",
+    0.001,
+    0.866666666667
+   ],
+   [
+    "coarse",
+    0.001,
+    0.866666666667
+   ],
+   [
+    "strict",
+    0.002,
+    0.733333333333
+   ],
+   [
+    "coarse",
+    0.002,
+    0.733333333333
+   ],
+   [
+    "strict",
+    0.003,
+    0.623333333333
+   ],
+   [
+    "coarse",
+    0.003,
+    0.623333333333
+   ],
+   [
+    "strict",
+    0.004,
+    0.531480952381
+   ],
+   [
+    "coarse",
+    0.004,
+    0.531480952381
+   ],
+   [
+    "strict",
+    0.005,
+    0.521081957823
+   ],
+   [
+    "coarse",
+    0.005,
+    0.521081957823
+   ],
+   [
+    "strict",
+    0.006,
+    0.518805029509
+   ],
+   [
+    "coarse",
+    0.006,
+    0.518805029509
+   ],
+   [
+    "strict",
+    0.007,
+    0.517337987228
+   ],
+   [
+    "coarse",
+    0.007,
+    0.517337987228
+   ],
+   [
+    "strict",
+    0.008,
+    0.515951702155
+   ],
+   [
+    "coarse",
+    0.008,
+    0.515951702155
+   ],
+   [
+    "strict",
+    0.009,
+    0.514573469729
+   ],
+   [
+    "coarse",
+    0.009,
+    0.514573469729
+   ],
+   [
+    "strict",
+    0.01,
+    0.513196040267
+   ],
+   [
+    "coarse",
+    0.01,
+    0.513196040267
+   ],
+   [
+    "strict",
+    0.011,
+    0.511818690872
+   ],
+   [
+    "coarse",
+    0.011,
+    0.511818690872
+   ],
+   [
+    "strict",
+    0.012,
+    0.510441349461
+   ],
+   [
+    "coarse",
+    0.012,
+    0.510441349461
+   ],
+   [
+    "strict",
+    0.013,
+    0.509064008846
+   ],
+   [
+    "coarse",
+    0.013,
+    0.509064008846
+   ],
+   [
+    "strict",
+    0.014,
+    0.507686668311
+   ],
+   [
+    "coarse",
+    0.014,
+    0.507686668311
+   ],
+   [
+    "strict",
+    0.015,
+    0.506309327783
+   ],
+   [
+    "coarse",
+    0.015,
+    0.506309327783
+   ],
+   [
+    "strict",
+    0.016,
+    0.504931987256
+   ],
+   [
+    "coarse",
+    0.016,
+    0.504931987256
+   ]
+  ],
+  "message": "Trajectory-aware auto-lock refinement failed: No lockable scan after 16 trajectory refinement stages. (scan geometry restored).",
+  "refinement": {
+   "attempted": true,
+   "failure": "No lockable scan after 16 trajectory refinement stages.",
+   "failure_kind": "position",
+   "initial_resolution_samples": 0.5,
+   "original_amplitude_v": 1.0,
+   "original_center_v": 0.0,
+   "restored": true,
+   "stages": [
+    {
+     "amplitude_v": 1.0,
+     "center_v": 0.0,
+     "detector": "coarse",
+     "kind": "initial",
+     "metrics": null,
+     "resolution_samples": 0.5,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.5
+    },
+    {
+     "amplitude_v": 0.866666666667,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "edge_fraction": 0.5,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.008755760369,
+      "predicted_target_v": 0.488581666667,
+      "rail_v": 0.133333333333,
+      "scheduled_v": 0.5,
+      "shift_capped_v": 0.866666666667
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.001,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.5,
+      "delta_lower_v": 0.134333333333,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.011418333333,
+      "new_geometry": {
+       "amplitude_v": 0.866666666667,
+       "center_v": 0.001
+      },
+      "old_geometry": {
+       "amplitude_v": 1.0,
+       "center_v": 0.0
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.011418333333,
+      "residual_v": 0.0,
+      "tolerance_v": 0.017015,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.488581666667,
+     "width_shift_v": 0.011418333333
+    },
+    {
+     "amplitude_v": 0.733333333333,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "edge_fraction": 0.562594230769,
+      "edge_guard_active": 0.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.008584078341,
+      "predicted_target_v": 0.477163333333,
+      "rail_v": 0.266666666667,
+      "scheduled_v": 0.433333333333,
+      "shift_capped_v": 0.733333333333
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.002,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.488581666667,
+      "delta_lower_v": 0.134333333333,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.011418333333,
+      "new_geometry": {
+       "amplitude_v": 0.733333333333,
+       "center_v": 0.002
+      },
+      "old_geometry": {
+       "amplitude_v": 0.866666666667,
+       "center_v": 0.001
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.011418333333,
+      "residual_v": -0.0,
+      "tolerance_v": 0.017015,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.477163333333,
+     "width_shift_v": 0.011418333333
+    },
+    {
+     "amplitude_v": 0.623333333333,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "edge_fraction": 0.64795,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.008089815668,
+      "predicted_target_v": 0.467728333333,
+      "rail_v": 0.376666666667,
+      "scheduled_v": 0.623333333333,
+      "shift_capped_v": 0.623333333333
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.003,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.477163333333,
+      "delta_lower_v": 0.111,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.009435,
+      "new_geometry": {
+       "amplitude_v": 0.623333333333,
+       "center_v": 0.003
+      },
+      "old_geometry": {
+       "amplitude_v": 0.733333333333,
+       "center_v": 0.002
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.009435,
+      "residual_v": 0.0,
+      "tolerance_v": 0.016665,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.467728333333,
+     "width_shift_v": 0.009435
+    },
+    {
+     "amplitude_v": 0.531480952381,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.531480952381,
+      "edge_fraction": 0.745553475936,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.007694664253,
+      "predicted_target_v": 0.459835880952,
+      "rail_v": 0.468519047619,
+      "scheduled_v": 0.529833333333,
+      "shift_capped_v": 0.529833333333
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.004,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.467728333333,
+      "delta_lower_v": 0.092852380952,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.007892452381,
+      "new_geometry": {
+       "amplitude_v": 0.531480952381,
+       "center_v": 0.004
+      },
+      "old_geometry": {
+       "amplitude_v": 0.623333333333,
+       "center_v": 0.003
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.007892452381,
+      "residual_v": -0.0,
+      "tolerance_v": 0.016392785714,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.459835880952,
+     "width_shift_v": 0.007892452381
+    },
+    {
+     "amplitude_v": 0.521081957823,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.521081957823,
+      "edge_fraction": 0.857671152485,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.00644564344,
+      "predicted_target_v": 0.458866966415,
+      "rail_v": 0.478918042177,
+      "scheduled_v": 0.451758809524,
+      "shift_capped_v": 0.451758809524
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.005,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.459835880952,
+      "delta_lower_v": 0.011398994558,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000968914537,
+      "new_geometry": {
+       "amplitude_v": 0.521081957823,
+       "center_v": 0.005
+      },
+      "old_geometry": {
+       "amplitude_v": 0.531480952381,
+       "center_v": 0.004
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000968914537,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015170984918,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.458866966415,
+     "width_shift_v": 0.000968914537
+    },
+    {
+     "amplitude_v": 0.518805029509,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.518805029509,
+      "edge_fraction": 0.871008791613,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006306136793,
+      "predicted_target_v": 0.458588427508,
+      "rail_v": 0.481194970491,
+      "scheduled_v": 0.44291966415,
+      "shift_capped_v": 0.44291966415
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.006,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.458866966415,
+      "delta_lower_v": 0.003276928314,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000278538907,
+      "new_geometry": {
+       "amplitude_v": 0.518805029509,
+       "center_v": 0.006
+      },
+      "old_geometry": {
+       "amplitude_v": 0.521081957823,
+       "center_v": 0.005
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000278538907,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015049153925,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.458588427508,
+     "width_shift_v": 0.000278538907
+    },
+    {
+     "amplitude_v": 0.517337987228,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.517337987228,
+      "edge_fraction": 0.872367077738,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006277264559,
+      "predicted_target_v": 0.458378728914,
+      "rail_v": 0.482662012772,
+      "scheduled_v": 0.440984275082,
+      "shift_capped_v": 0.440984275082
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.007,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.458588427508,
+      "delta_lower_v": 0.002467042281,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000209698594,
+      "new_geometry": {
+       "amplitude_v": 0.517337987228,
+       "center_v": 0.007
+      },
+      "old_geometry": {
+       "amplitude_v": 0.518805029509,
+       "center_v": 0.006
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000209698594,
+      "residual_v": -0.0,
+      "tolerance_v": 0.015037005634,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.458378728914,
+     "width_shift_v": 0.000209698594
+    },
+    {
+     "amplitude_v": 0.515951702155,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.515951702155,
+      "edge_fraction": 0.87250258063,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006259424157,
+      "predicted_target_v": 0.458175894683,
+      "rail_v": 0.484048297845,
+      "scheduled_v": 0.439737289144,
+      "shift_capped_v": 0.439737289144
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.008,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.458378728914,
+      "delta_lower_v": 0.002386285073,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000202834231,
+      "new_geometry": {
+       "amplitude_v": 0.515951702155,
+       "center_v": 0.008
+      },
+      "old_geometry": {
+       "amplitude_v": 0.517337987228,
+       "center_v": 0.007
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000202834231,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015035794276,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.458175894683,
+     "width_shift_v": 0.000202834231
+    },
+    {
+     "amplitude_v": 0.514573469729,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.514573469729,
+      "edge_fraction": 0.872515572297,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006242683785,
+      "predicted_target_v": 0.457973744927,
+      "rail_v": 0.485426530271,
+      "scheduled_v": 0.438558946832,
+      "shift_capped_v": 0.438558946832
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.009,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.458175894683,
+      "delta_lower_v": 0.002378232426,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000202149756,
+      "new_geometry": {
+       "amplitude_v": 0.514573469729,
+       "center_v": 0.009
+      },
+      "old_geometry": {
+       "amplitude_v": 0.515951702155,
+       "center_v": 0.008
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000202149756,
+      "residual_v": -0.0,
+      "tolerance_v": 0.015035673486,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.457973744927,
+     "width_shift_v": 0.000202149756
+    },
+    {
+     "amplitude_v": 0.513196040267,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.513196040267,
+      "edge_fraction": 0.872516309796,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006226053102,
+      "predicted_target_v": 0.457771663423,
+      "rail_v": 0.486803959733,
+      "scheduled_v": 0.43738744927,
+      "shift_capped_v": 0.43738744927
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.01,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.457973744927,
+      "delta_lower_v": 0.002377429462,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000202081504,
+      "new_geometry": {
+       "amplitude_v": 0.513196040267,
+       "center_v": 0.01
+      },
+      "old_geometry": {
+       "amplitude_v": 0.514573469729,
+       "center_v": 0.009
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000202081504,
+      "residual_v": -0.0,
+      "tolerance_v": 0.015035661442,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.457771663423,
+     "width_shift_v": 0.000202081504
+    },
+    {
+     "amplitude_v": 0.511818690872,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.511818690872,
+      "edge_fraction": 0.872515819081,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006209433357,
+      "predicted_target_v": 0.457569588724,
+      "rail_v": 0.488181309128,
+      "scheduled_v": 0.436216634227,
+      "shift_capped_v": 0.436216634227
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.011,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.457771663423,
+      "delta_lower_v": 0.002377349395,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000202074699,
+      "new_geometry": {
+       "amplitude_v": 0.511818690872,
+       "center_v": 0.011
+      },
+      "old_geometry": {
+       "amplitude_v": 0.513196040267,
+       "center_v": 0.01
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000202074699,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015035660241,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.457569588724,
+     "width_shift_v": 0.000202074699
+    },
+    {
+     "amplitude_v": 0.510441349461,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.510441349461,
+      "edge_fraction": 0.872515202528,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006192814702,
+      "predicted_target_v": 0.457367514704,
+      "rail_v": 0.489558650539,
+      "scheduled_v": 0.435045887242,
+      "shift_capped_v": 0.435045887242
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.012,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.457569588724,
+      "delta_lower_v": 0.002377341411,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.00020207402,
+      "new_geometry": {
+       "amplitude_v": 0.510441349461,
+       "center_v": 0.012
+      },
+      "old_geometry": {
+       "amplitude_v": 0.511818690872,
+       "center_v": 0.011
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.00020207402,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015035660121,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.457367514704,
+     "width_shift_v": 0.00020207402
+    },
+    {
+     "amplitude_v": 0.509064008846,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.509064008846,
+      "edge_fraction": 0.872514570331,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006176196156,
+      "predicted_target_v": 0.457165440752,
+      "rail_v": 0.490935991154,
+      "scheduled_v": 0.433875147042,
+      "shift_capped_v": 0.433875147042
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.013,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.457367514704,
+      "delta_lower_v": 0.002377340615,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000202073952,
+      "new_geometry": {
+       "amplitude_v": 0.509064008846,
+       "center_v": 0.013
+      },
+      "old_geometry": {
+       "amplitude_v": 0.510441349461,
+       "center_v": 0.012
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000202073952,
+      "residual_v": -0.0,
+      "tolerance_v": 0.015035660109,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.457165440752,
+     "width_shift_v": 0.000202073952
+    },
+    {
+     "amplitude_v": 0.507686668311,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.507686668311,
+      "edge_fraction": 0.872513933481,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006159577621,
+      "predicted_target_v": 0.456963366806,
+      "rail_v": 0.492313331689,
+      "scheduled_v": 0.432704407519,
+      "shift_capped_v": 0.432704407519
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.014,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.457165440752,
+      "delta_lower_v": 0.002377340536,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000202073946,
+      "new_geometry": {
+       "amplitude_v": 0.507686668311,
+       "center_v": 0.014
+      },
+      "old_geometry": {
+       "amplitude_v": 0.509064008846,
+       "center_v": 0.013
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000202073946,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015035660108,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.456963366806,
+     "width_shift_v": 0.000202073946
+    },
+    {
+     "amplitude_v": 0.506309327783,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.506309327783,
+      "edge_fraction": 0.872513293052,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006142959088,
+      "predicted_target_v": 0.456761292862,
+      "rail_v": 0.493690672217,
+      "scheduled_v": 0.431533668064,
+      "shift_capped_v": 0.431533668064
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.015,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.456963366806,
+      "delta_lower_v": 0.002377340528,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000202073945,
+      "new_geometry": {
+       "amplitude_v": 0.506309327783,
+       "center_v": 0.015
+      },
+      "old_geometry": {
+       "amplitude_v": 0.507686668311,
+       "center_v": 0.014
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000202073945,
+      "residual_v": 0.0,
+      "tolerance_v": 0.015035660108,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.456761292862,
+     "width_shift_v": 0.000202073945
+    },
+    {
+     "amplitude_v": 0.504931987256,
+     "bounds": {
+      "centre_budget_v": 0.001,
+      "crop_floor_v": 0.504931987256,
+      "edge_fraction": 0.872512649127,
+      "edge_guard_active": 1.0,
+      "goal_v": 0.006,
+      "hysteresis_uncertainty_v": 0.006126340554,
+      "predicted_target_v": 0.456559218917,
+      "rail_v": 0.495068012744,
+      "scheduled_v": 0.430362928616,
+      "shift_capped_v": 0.430362928616
+     },
+     "center_shift_v": 0.001,
+     "center_v": 0.016,
+     "detector": "coarse",
+     "hysteresis": {
+      "before_v": 0.456761292862,
+      "delta_lower_v": 0.002377340527,
+      "h_per_volt": 0.085,
+      "measured_shift_v": -0.000202073945,
+      "new_geometry": {
+       "amplitude_v": 0.504931987256,
+       "center_v": 0.016
+      },
+      "old_geometry": {
+       "amplitude_v": 0.506309327783,
+       "center_v": 0.015
+      },
+      "outside_window": false,
+      "predicted_shift_v": -0.000202073945,
+      "residual_v": -0.0,
+      "tolerance_v": 0.015035660108,
+      "window_violation": null
+     },
+     "kind": "narrow",
+     "metrics": {},
+     "resolution_samples": 1.0,
+     "sideband_offset_v": 0.001,
+     "target_voltage": 0.456559218917,
+     "width_shift_v": 0.000202073945
+    }
+   ]
+  },
+  "writes": [
+   [
+    0.001,
+    0.866666666667
+   ],
+   [
+    0.002,
+    0.733333333333
+   ],
+   [
+    0.003,
+    0.623333333333
+   ],
+   [
+    0.004,
+    0.531480952381
+   ],
+   [
+    0.005,
+    0.521081957823
+   ],
+   [
+    0.006,
+    0.518805029509
+   ],
+   [
+    0.007,
+    0.517337987228
+   ],
+   [
+    0.008,
+    0.515951702155
+   ],
+   [
+    0.009,
+    0.514573469729
+   ],
+   [
+    0.01,
+    0.513196040267
+   ],
+   [
+    0.011,
+    0.511818690872
+   ],
+   [
+    0.012,
+    0.510441349461
+   ],
+   [
+    0.013,
+    0.509064008846
+   ],
+   [
+    0.014,
+    0.507686668311
+   ],
+   [
+    0.015,
+    0.506309327783
+   ],
+   [
+    0.016,
+    0.504931987256
+   ]
+  ]
+ }
+}

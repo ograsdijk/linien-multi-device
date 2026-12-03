@@ -23,6 +23,7 @@ dip) that confirms the lock sits on the right feature.
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -104,6 +105,52 @@ class AutoLockScanSettings:
     # neighbour while still crossing a wide scan in a handful of stages. Ignored
     # when no sideband spacing has been measured.
     max_center_step_signal_widths: float = 1.0
+    # Signed piezo-hysteresis model, per device. After a scan-geometry change a
+    # feature's apparent position in sweep volts shifts by
+    #
+    #     -hysteresis_per_volt_lower * dL,   dL = change in the LOWER scan
+    #                                             endpoint (centre - amplitude)
+    #
+    # Measured on two DFB seed lasers at 0.083-0.086 (residual sigma 3-6 mV),
+    # symmetric for narrowing and widening, ~98% present in the first frame;
+    # upper-endpoint changes barely matter. The refinement planner pre-compensates
+    # the centre it commands with it and the identity check refuses a candidate
+    # that is not within tolerance of the predicted position. 0 disables the
+    # compensation (the tolerance window still applies around "no shift").
+    hysteresis_per_volt_lower: float = 0.085
+    # Prediction tolerance is `tolerance_per_volt * |dL| + floor_v`: the model
+    # error grows with how far the lower endpoint moved, on top of a constant
+    # detector/noise floor. Must stay well under the sideband spacing (20-60 mV
+    # on these devices), because a slip onto an adjacent crossing is the failure
+    # this window exists to refuse.
+    # The 15 mV floor is sized from recorded autolock walks (multi-second stages on a
+    # drifting laser: ~7 mV rms of non-slip residual), where 5 mV refused 25 of 65
+    # genuine stages; it still refuses every recorded slip (>= 21.7 mV). A quiet
+    # laser can run lower.
+    hysteresis_tolerance_per_volt: float = 0.015
+    hysteresis_floor_v: float = 0.015
+    # Ceiling on the EXTRA window a staged step/lock caller may ask for
+    # (`selected.extra_tolerance_v`: e.g. laser drift between frames) when no
+    # sideband spacing is known to cap it by instead. With a known spacing the
+    # window is capped at 0.8 * spacing, so this does not apply.
+    hysteresis_max_extra_tolerance_v: float = 0.03
+
+    def __post_init__(self) -> None:
+        # Same bounds as the pydantic schema, so a mapping that bypasses the HTTP
+        # boundary cannot feed the planner a nonsensical model. 0.5 is a sanity
+        # bound, an order of magnitude above anything measured.
+        for name, upper in (
+            ("hysteresis_per_volt_lower", 0.5),
+            ("hysteresis_tolerance_per_volt", None),
+            ("hysteresis_floor_v", None),
+            ("hysteresis_max_extra_tolerance_v", None),
+        ):
+            value = float(getattr(self, name))
+            if not math.isfinite(value) or value < 0.0 or (
+                upper is not None and value > upper
+            ):
+                bound = f"between 0 and {upper}" if upper is not None else ">= 0"
+                raise ValueError(f"{name} must be finite and {bound}, got {value!r}.")
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> "AutoLockScanSettings":
@@ -240,6 +287,29 @@ class AutoLockScanResult:
     # known modulation frequency and a resolvable slope. An in-loop frequency
     # error is then error_std_v / discriminator_slope_v_per_mhz [MHz].
     discriminator_slope_v_per_mhz: float | None = None
+    # Deterministic feature-strength metric for comparing optical-order content
+    # across candidates: PDH lobe peak-to-peak -- the sum of the two
+    # opposite-sign lobe excursions around the crossing (same +/-half_range_pts
+    # window the crossing/threshold logic uses), measured on the UNSMOOTHED
+    # trace, in plot units. Deliberately independent of `score`: score also
+    # folds in the weaker-lobe bonus and (when enabled) the monitor-contrast
+    # tie-breaker, so two candidates of identical physical strength but
+    # different monitor contrast score differently while reporting the same
+    # feature_amplitude. See `_finalize_candidate`.
+    feature_amplitude: float = 0.0
+    # Carrier -> sideband spacing in samples (N_SB), independent of whether a
+    # modulation frequency is known (unlike sideband_offset_v/hz_per_v, which
+    # need it to convert to volts/Hz). None when unresolved -- see
+    # `_sideband_offset_pts`.
+    sideband_offset_samples: float | None = None
+    # Monitor dip/peak depth vs the robust off-resonance baseline at this
+    # crossing, in plot units. None when no monitor trace exists. Reported
+    # whether or not `use_monitor` gating is enabled, so a diagnostic caller
+    # sees the raw monitor behaviour at every candidate.
+    monitor_contrast: float | None = None
+    # Sub-sample (linearly interpolated) crossing position, in samples --
+    # `target_index` rounded to the nearest sample.
+    crossing_index: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -255,6 +325,10 @@ class AutoLockScanResult:
             "hz_per_v": self.hz_per_v,
             "sideband_offset_v": self.sideband_offset_v,
             "discriminator_slope_v_per_mhz": self.discriminator_slope_v_per_mhz,
+            "feature_amplitude": self.feature_amplitude,
+            "sideband_offset_samples": self.sideband_offset_samples,
+            "monitor_contrast": self.monitor_contrast,
+            "crossing_index": self.crossing_index,
         }
 
 
@@ -280,23 +354,29 @@ def _robust_noise(values: np.ndarray) -> float:
     return max(1e-9, mad, quantization)
 
 
-def find_coarse_auto_lock_target(
+def _gather_coarse_auto_lock_options(
     *,
     error_trace_v: np.ndarray,
     monitor_trace_v: np.ndarray | None,
-    sweep_center_v: float,
     sweep_amplitude_v: float,
     settings: AutoLockScanSettings,
-    preferred_slope_rising: bool | None = None,
-    modulation_frequency_hz: float | None = None,
-) -> CoarseAutoLockCandidate:
-    """Find a plausible PDH/dispersive lobe pair for scan *tracking* only.
+    preferred_slope_rising: bool | None,
+) -> tuple[
+    list[tuple[float, int, float, float, float, int, float | None, float | None]],
+    np.ndarray,
+    int,
+    float,
+]:
+    """Shared candidate-gathering core of the coarse ("tracking-only") detector.
 
-    Unlike the strict crossing detector this does not rely on a five-point
-    smoother swallowing a narrow lobe. It searches adjacent extrema pairs at
-    three scales, scores their excursion against robust point noise, and, for
-    PDH, requires an opposite-slope sideband pair. Callers must still obtain
-    two strict detections before a lock can be started.
+    Returns every accepted ``(score, crossing, left, right, pair, width,
+    sideband_pts, monitor_level)`` option -- unsorted, and possibly containing
+    the same physical crossing more than once (found at more than one
+    smoothing scale) -- plus the raw (unsmoothed) trace, its length, and the
+    robust noise floor, which both `find_coarse_auto_lock_target` and
+    `find_coarse_auto_lock_candidates` need to finish building an
+    `AutoLockScanResult`. Raises the same ``ValueError`` as
+    `find_coarse_auto_lock_target` has always raised when nothing is accepted.
     """
     raw = _sanitize_trace(np.asarray(error_trace_v, dtype=float))
     n = len(raw)
@@ -454,9 +534,30 @@ def find_coarse_auto_lock_target(
                 "rejected by the monitor as being on the wrong side of its baseline."
             )
         raise ValueError("No extrema pair with robust signal-to-noise was found for tracking.")
+    return options, raw, n, noise
+
+
+def _coarse_candidate_from_option(
+    option: tuple[float, int, float, float, float, int, float | None, float | None],
+    *,
+    raw: np.ndarray,
+    n: int,
+    noise: float,
+    slope: bool,
+    sweep_center_v: float,
+    sweep_amplitude_v: float,
+    settings: AutoLockScanSettings,
+    modulation_frequency_hz: float | None,
+) -> CoarseAutoLockCandidate:
+    """Build one coarse `CoarseAutoLockCandidate` from a gathered option tuple.
+
+    Shared by `find_coarse_auto_lock_target` (best-score only) and
+    `find_coarse_auto_lock_candidates` (every accepted crossing), so the two
+    can never disagree about a shared candidate's numbers.
+    """
     (
         score, crossing, left_exc, right_exc, pair, width, sideband_pts, monitor_level
-    ) = max(options, key=lambda item: item[0])
+    ) = option
     sideband_offset_v: float | None = None
     hz_per_v: float | None = None
     if str(settings.signal_type) == "pdh" and _spacing_is_measurable(
@@ -478,6 +579,17 @@ def find_coarse_auto_lock_target(
         monitor_level=monitor_level,
         hz_per_v=hz_per_v,
         sideband_offset_v=sideband_offset_v,
+        # "Where computable" (spec C1/C2 parity): the coarse tracker already
+        # measures the lobe pair excursion and an integer crossing sample, so
+        # both are reported instead of left at their AutoLockScanResult
+        # defaults. Not sub-sample (unlike the strict detector's
+        # crossing_index): the coarse search is over discrete extrema, not an
+        # interpolated zero crossing.
+        feature_amplitude=float(pair),
+        sideband_offset_samples=(
+            float(sideband_pts) if sideband_pts is not None else None
+        ),
+        crossing_index=float(crossing),
     )
     return CoarseAutoLockCandidate(target, {
         "method": "multiscale_extrema_pair",
@@ -491,6 +603,201 @@ def find_coarse_auto_lock_target(
     })
 
 
+def find_coarse_auto_lock_candidates(
+    *,
+    error_trace_v: np.ndarray,
+    monitor_trace_v: np.ndarray | None,
+    sweep_center_v: float,
+    sweep_amplitude_v: float,
+    settings: AutoLockScanSettings,
+    preferred_slope_rising: bool | None = None,
+    modulation_frequency_hz: float | None = None,
+) -> list[CoarseAutoLockCandidate]:
+    """Every accepted coarse extrema-pair crossing, sorted by descending score.
+
+    Unlike `find_coarse_auto_lock_target` (which only ever exposed the single
+    best-score pair), this hands the staged auto-lock API every crossing the
+    coarse tracker accepted, so a caller can choose a specific serrodyne order
+    even when the strict detector currently rejects the frame. A crossing
+    found at more than one smoothing scale (see the ``width in (1, 3, 5)``
+    search) is de-duplicated to its single best-scoring scale -- the same
+    scale `find_coarse_auto_lock_target` would have reported for it -- so the
+    two detectors never disagree about a shared crossing's numbers.
+    """
+    options, raw, n, noise = _gather_coarse_auto_lock_options(
+        error_trace_v=error_trace_v,
+        monitor_trace_v=monitor_trace_v,
+        sweep_amplitude_v=sweep_amplitude_v,
+        settings=settings,
+        preferred_slope_rising=preferred_slope_rising,
+    )
+    best_by_crossing: dict[int, tuple[float, int, float, float, float, int, float | None, float | None]] = {}
+    for option in options:
+        crossing = option[1]
+        current = best_by_crossing.get(crossing)
+        if current is None or option[0] > current[0]:
+            best_by_crossing[crossing] = option
+    # Stable sort: ties keep the order dict values were inserted in (first
+    # time that crossing was seen), which is deterministic given `options`'
+    # own deterministic generation order (width ascending, then position).
+    ordered = sorted(best_by_crossing.values(), key=lambda item: -item[0])
+    slope = bool(preferred_slope_rising) if preferred_slope_rising is not None else True
+    return [
+        _coarse_candidate_from_option(
+            option,
+            raw=raw,
+            n=n,
+            noise=noise,
+            slope=slope,
+            sweep_center_v=sweep_center_v,
+            sweep_amplitude_v=sweep_amplitude_v,
+            settings=settings,
+            modulation_frequency_hz=modulation_frequency_hz,
+        )
+        for option in ordered
+    ]
+
+
+def suppress_duplicate_candidates(
+    results: list[AutoLockScanResult], *, window_samples: float
+) -> list[AutoLockScanResult]:
+    """Greedy non-maximum suppression over score-sorted candidates.
+
+    A candidate is dropped when a higher-scoring candidate of the SAME slope
+    orientation lies within ``window_samples`` of it (crossing positions in
+    samples): that is the same physical feature re-detected, not a second
+    feature. Opposite-slope crossings (PDH sidebands) are never merged into a
+    carrier. Input order is preserved for survivors, so ``results[0]`` -- the
+    best-score candidate -- always survives.
+    """
+    kept: list[AutoLockScanResult] = []
+    window = max(1.0, float(window_samples))
+    for result in results:
+        position = float(result.crossing_index)
+        if any(
+            other.target_slope_rising == result.target_slope_rising
+            and abs(float(other.crossing_index) - position) < window
+            for other in kept
+        ):
+            continue
+        kept.append(result)
+    return kept
+
+
+def _local_slope_rising(trace: np.ndarray, index: int, half_width: int) -> bool | None:
+    """Measured slope orientation of ``trace`` at ``index``: sign of the
+    least-squares line over +/- ``half_width`` samples. None when flat."""
+    lo = max(0, int(index) - int(half_width))
+    hi = min(len(trace), int(index) + int(half_width) + 1)
+    if hi - lo < 3:
+        return None
+    xs = np.arange(lo, hi, dtype=float)
+    ys = np.asarray(trace[lo:hi], dtype=float)
+    slope = float(np.polyfit(xs, ys, 1)[0])
+    if slope == 0.0 or not np.isfinite(slope):
+        return None
+    return slope > 0.0
+
+
+def find_plausible_coarse_candidates(
+    *,
+    error_trace_v: np.ndarray,
+    monitor_trace_v: np.ndarray | None,
+    sweep_center_v: float,
+    sweep_amplitude_v: float,
+    settings: AutoLockScanSettings,
+    preferred_slope_rising: bool | None = None,
+    modulation_frequency_hz: float | None = None,
+    min_relative_score: float = 0.2,
+    max_candidates: int = 8,
+) -> list[CoarseAutoLockCandidate]:
+    """Coarse candidates a caller may CHOOSE between (staged auto-lock only).
+
+    `find_coarse_auto_lock_candidates` lists every option the permissive
+    coarse tracker accepted, which is fine for picking its best but is mostly
+    noise pairs and PDH sidebands when read as a menu. The coarse search does
+    not measure slope orientation (it reports the preferred one for every
+    option), so here each crossing's slope is MEASURED on the trace and only
+    crossings matching the configured carrier slope are kept (a PDH sideband
+    has the opposite slope); same-feature duplicates are suppressed within the
+    lobe window; options scoring below ``min_relative_score`` of the best
+    surviving one are dropped; at most ``max_candidates`` are returned, best
+    first. Never used by the one-shot path, whose `find_coarse_auto_lock_target`
+    is unchanged. Raises the coarse tracker's ValueError when nothing is
+    accepted at all; may return an empty list when nothing is plausible.
+    """
+    candidates = find_coarse_auto_lock_candidates(
+        error_trace_v=error_trace_v,
+        monitor_trace_v=monitor_trace_v,
+        sweep_center_v=sweep_center_v,
+        sweep_amplitude_v=sweep_amplitude_v,
+        settings=settings,
+        preferred_slope_rising=preferred_slope_rising,
+        modulation_frequency_hz=modulation_frequency_hz,
+    )
+    raw = _sanitize_trace(np.asarray(error_trace_v, dtype=float))
+    n = len(raw)
+    half_range_pts = _half_range_to_points(
+        float(settings.half_range_sweep_v), n, float(sweep_amplitude_v)
+    )
+    slope_half_width = max(2, int(settings.smooth_window_pts))
+    plausible: list[CoarseAutoLockCandidate] = []
+    for candidate in candidates:
+        measured = _local_slope_rising(
+            raw, candidate.result.target_index, slope_half_width
+        )
+        if measured is None:
+            continue
+        if preferred_slope_rising is not None and measured != bool(preferred_slope_rising):
+            continue
+        candidate.result.target_slope_rising = measured
+        plausible.append(candidate)
+    kept_results = suppress_duplicate_candidates(
+        [c.result for c in plausible], window_samples=float(half_range_pts)
+    )
+    kept_ids = {id(r) for r in kept_results}
+    plausible = [c for c in plausible if id(c.result) in kept_ids]
+    if plausible:
+        floor = float(min_relative_score) * float(plausible[0].result.score)
+        plausible = [c for c in plausible if float(c.result.score) >= floor]
+    return plausible[: max(1, int(max_candidates))]
+
+
+def find_coarse_auto_lock_target(
+    *,
+    error_trace_v: np.ndarray,
+    monitor_trace_v: np.ndarray | None,
+    sweep_center_v: float,
+    sweep_amplitude_v: float,
+    settings: AutoLockScanSettings,
+    preferred_slope_rising: bool | None = None,
+    modulation_frequency_hz: float | None = None,
+) -> CoarseAutoLockCandidate:
+    """Find a plausible PDH/dispersive lobe pair for scan *tracking* only.
+
+    Unlike the strict crossing detector this does not rely on a five-point
+    smoother swallowing a narrow lobe. It searches adjacent extrema pairs at
+    three scales, scores their excursion against robust point noise, and, for
+    PDH, requires an opposite-slope sideband pair. Callers must still obtain
+    two strict detections before a lock can be started.
+
+    Backward-compatible best-score wrapper around
+    `find_coarse_auto_lock_candidates`: returns exactly its first (highest
+    score) element, raising the same ``ValueError`` messages as before when
+    nothing is accepted.
+    """
+    candidates = find_coarse_auto_lock_candidates(
+        error_trace_v=error_trace_v,
+        monitor_trace_v=monitor_trace_v,
+        sweep_center_v=sweep_center_v,
+        sweep_amplitude_v=sweep_amplitude_v,
+        settings=settings,
+        preferred_slope_rising=preferred_slope_rising,
+        modulation_frequency_hz=modulation_frequency_hz,
+    )
+    return candidates[0]
+
+
 @dataclass
 class _Candidate:
     index: int
@@ -502,6 +809,7 @@ class _Candidate:
     pair_excursion: float
     symmetry: float
     monitor_level: float | None
+    monitor_contrast: float | None = None
 
 
 def _sanitize_trace(values: np.ndarray) -> np.ndarray:
@@ -721,16 +1029,24 @@ def _sideband_offset_pts(
     )
 
 
-def find_auto_lock_target(
+def _gather_auto_lock_candidates(
     *,
     error_trace_v: np.ndarray,
     monitor_trace_v: np.ndarray | None,
-    sweep_center_v: float,
     sweep_amplitude_v: float,
     settings: AutoLockScanSettings,
-    preferred_slope_rising: bool | None = None,
-    modulation_frequency_hz: float | None = None,
-) -> AutoLockScanResult:
+    preferred_slope_rising: bool | None,
+) -> tuple[list[_Candidate], np.ndarray, np.ndarray, int, int]:
+    """Shared crossing-detection core of ``find_auto_lock_candidates``.
+
+    Every accepted crossing (unsorted), plus the arrays/sizes the per-candidate
+    post-processing in ``_finalize_candidate`` needs: the unsmoothed trace
+    (``error_raw``, for ``feature_amplitude``), the smoothed trace actually
+    used for threshold/crossing decisions (``error``), the trace length, and
+    the lobe half-window in samples. Raises the same ``ValueError`` messages
+    ``find_auto_lock_target`` has always raised when nothing is accepted --
+    this is what lets it delegate to ``find_auto_lock_candidates`` unchanged.
+    """
     if error_trace_v is None:
         raise ValueError("No error trace available.")
 
@@ -895,6 +1211,9 @@ def find_auto_lock_target(
                 monitor_level=(
                     float(monitor_level) if monitor_level is not None else None
                 ),
+                monitor_contrast=(
+                    float(contrast) if contrast is not None else None
+                ),
             )
         )
 
@@ -910,58 +1229,97 @@ def find_auto_lock_target(
             )
         raise ValueError("No valid crossing passed the configured thresholds.")
 
-    best = max(accepted, key=lambda item: item.score)
+    return accepted, error_raw, error, n_points, half_range_pts
 
+
+def _finalize_candidate(
+    candidate: _Candidate,
+    *,
+    error_raw: np.ndarray,
+    error: np.ndarray,
+    n_points: int,
+    sweep_center_v: float,
+    sweep_amplitude_v: float,
+    settings: AutoLockScanSettings,
+    modulation_frequency_hz: float | None,
+    half_range_pts: int,
+) -> AutoLockScanResult:
+    """Build the public ``AutoLockScanResult`` for one accepted crossing.
+
+    Runs the sideband / discriminator-slope / feature-amplitude measurements
+    that used to run only for the single best-score candidate, identically for
+    every accepted one, so ``find_auto_lock_target`` and
+    ``find_auto_lock_candidates`` can never disagree about a shared
+    candidate's numbers.
+    """
+    sideband_offset_samples: float | None = None
     sideband_offset_v: float | None = None
     hz_per_v: float | None = None
     discriminator_slope_v_per_mhz: float | None = None
-    if (
-        str(settings.signal_type) == "pdh"
-        and modulation_frequency_hz
-        and _spacing_is_measurable(settings, n_points, sweep_amplitude_v)
+
+    if str(settings.signal_type) == "pdh" and _spacing_is_measurable(
+        settings, n_points, sweep_amplitude_v
     ):
         off_pts = _sideband_offset_pts(
             error,
-            best.index,
-            best.target_slope_rising,
+            candidate.index,
+            candidate.target_slope_rising,
             exclusion_pts=max(3, half_range_pts),
         )
-        if off_pts and off_pts > 0 and n_points > 1:
-            sideband_offset_v = float(off_pts) * (
-                2.0 * abs(float(sweep_amplitude_v)) / (n_points - 1)
-            )
-            if sideband_offset_v > 1e-12:
-                hz_per_v = float(modulation_frequency_hz) / sideband_offset_v
-            else:
-                sideband_offset_v = None
-        if hz_per_v is not None and hz_per_v > 0.0:
-            # Discriminator gain: error-curve steepness on the sweep axis
-            # [err/sweep-V] divided by the sideband frequency calibration
-            # [Hz/sweep-V] gives err/Hz; ×1e6 -> err per MHz. Magnitude only
-            # (sign is the lock-slope direction, irrelevant for a noise std).
-            s_err = _crossing_slope_v_per_v(
-                error, best.index_float, half_range_pts, float(sweep_amplitude_v)
-            )
-            if s_err is not None and s_err != 0.0:
-                discriminator_slope_v_per_mhz = abs(s_err) / hz_per_v * 1.0e6
+        # sideband_offset_samples is a pure sample-domain measurement (N_SB) and
+        # does not need a known modulation frequency; sideband_offset_v/hz_per_v
+        # do, so they stay gated on it exactly as before (unchanged behaviour
+        # for find_auto_lock_target).
+        if off_pts and off_pts > 0:
+            sideband_offset_samples = float(off_pts)
+            if modulation_frequency_hz and n_points > 1:
+                sideband_offset_v = float(off_pts) * (
+                    2.0 * abs(float(sweep_amplitude_v)) / (n_points - 1)
+                )
+                if sideband_offset_v > 1e-12:
+                    hz_per_v = float(modulation_frequency_hz) / sideband_offset_v
+                else:
+                    sideband_offset_v = None
+
+    if hz_per_v is not None and hz_per_v > 0.0:
+        # Discriminator gain: error-curve steepness on the sweep axis
+        # [err/sweep-V] divided by the sideband frequency calibration
+        # [Hz/sweep-V] gives err/Hz; ×1e6 -> err per MHz. Magnitude only
+        # (sign is the lock-slope direction, irrelevant for a noise std).
+        s_err = _crossing_slope_v_per_v(
+            error, candidate.index_float, half_range_pts, float(sweep_amplitude_v)
+        )
+        if s_err is not None and s_err != 0.0:
+            discriminator_slope_v_per_mhz = abs(s_err) / hz_per_v * 1.0e6
+
+    # feature_amplitude: PDH lobe peak-to-peak -- the sum of the two
+    # opposite-sign lobe excursions around the crossing, on the UNSMOOTHED
+    # trace (error_raw, not the boxcar-smoothed `error` the crossing/threshold
+    # logic uses), within the same +/-half_range_pts lobe window. See the
+    # field docstring on AutoLockScanResult for why this must stay independent
+    # of `score`.
+    left_raw, right_raw = _excursions_for_slope(
+        error_raw, candidate.index, half_range_pts, candidate.target_slope_rising
+    )
+    feature_amplitude = float(left_raw + right_raw)
 
     target_voltage = _index_to_voltage(
-        best.index_float,
+        candidate.index_float,
         n_points,
         float(sweep_center_v),
         float(sweep_amplitude_v),
     )
     return AutoLockScanResult(
-        target_index=best.index,
+        target_index=candidate.index,
         target_voltage=float(target_voltage),
-        target_slope_rising=bool(best.target_slope_rising),
-        score=float(best.score),
-        left_excursion=float(best.left_excursion),
-        right_excursion=float(best.right_excursion),
-        pair_excursion=float(best.pair_excursion),
-        symmetry=float(best.symmetry),
+        target_slope_rising=bool(candidate.target_slope_rising),
+        score=float(candidate.score),
+        left_excursion=float(candidate.left_excursion),
+        right_excursion=float(candidate.right_excursion),
+        pair_excursion=float(candidate.pair_excursion),
+        symmetry=float(candidate.symmetry),
         monitor_level=(
-            float(best.monitor_level) if best.monitor_level is not None else None
+            float(candidate.monitor_level) if candidate.monitor_level is not None else None
         ),
         hz_per_v=(float(hz_per_v) if hz_per_v is not None else None),
         sideband_offset_v=(
@@ -972,7 +1330,92 @@ def find_auto_lock_target(
             if discriminator_slope_v_per_mhz is not None
             else None
         ),
+        feature_amplitude=feature_amplitude,
+        sideband_offset_samples=(
+            float(sideband_offset_samples) if sideband_offset_samples is not None else None
+        ),
+        monitor_contrast=(
+            float(candidate.monitor_contrast)
+            if candidate.monitor_contrast is not None
+            else None
+        ),
+        crossing_index=float(candidate.index_float),
     )
+
+
+def find_auto_lock_candidates(
+    *,
+    error_trace_v: np.ndarray,
+    monitor_trace_v: np.ndarray | None,
+    sweep_center_v: float,
+    sweep_amplitude_v: float,
+    settings: AutoLockScanSettings,
+    preferred_slope_rising: bool | None = None,
+    modulation_frequency_hz: float | None = None,
+) -> list[AutoLockScanResult]:
+    """THE single auto-lock target detector.
+
+    Returns every accepted PDH/dispersive crossing on this trace (same
+    acceptance criteria as ``find_auto_lock_target`` always applied), sorted
+    by descending score. Raises the same ``ValueError`` as before when nothing
+    is accepted (see ``_gather_auto_lock_candidates``).
+    """
+    accepted, error_raw, error, n_points, half_range_pts = _gather_auto_lock_candidates(
+        error_trace_v=error_trace_v,
+        monitor_trace_v=monitor_trace_v,
+        sweep_amplitude_v=sweep_amplitude_v,
+        settings=settings,
+        preferred_slope_rising=preferred_slope_rising,
+    )
+    results = [
+        _finalize_candidate(
+            candidate,
+            error_raw=error_raw,
+            error=error,
+            n_points=n_points,
+            sweep_center_v=sweep_center_v,
+            sweep_amplitude_v=sweep_amplitude_v,
+            settings=settings,
+            modulation_frequency_hz=modulation_frequency_hz,
+            half_range_pts=half_range_pts,
+        )
+        for candidate in accepted
+    ]
+    results.sort(key=lambda result: result.score, reverse=True)
+    # One physical feature can yield several accepted crossings (noise
+    # re-crossings inside its own lobes). The best-score one is always kept,
+    # so `find_auto_lock_target` is unaffected; the list a caller chooses a
+    # serrodyne order from holds one entry per feature.
+    return suppress_duplicate_candidates(results, window_samples=float(half_range_pts))
+
+
+def find_auto_lock_target(
+    *,
+    error_trace_v: np.ndarray,
+    monitor_trace_v: np.ndarray | None,
+    sweep_center_v: float,
+    sweep_amplitude_v: float,
+    settings: AutoLockScanSettings,
+    preferred_slope_rising: bool | None = None,
+    modulation_frequency_hz: float | None = None,
+) -> AutoLockScanResult:
+    """Backward-compatible best-score wrapper around ``find_auto_lock_candidates``.
+
+    Unchanged signature/behaviour: returns the best-score candidate, raising
+    the same ``ValueError`` messages as before when none qualify (propagated
+    from ``find_auto_lock_candidates``, which never returns an empty list --
+    it raises instead).
+    """
+    candidates = find_auto_lock_candidates(
+        error_trace_v=error_trace_v,
+        monitor_trace_v=monitor_trace_v,
+        sweep_center_v=sweep_center_v,
+        sweep_amplitude_v=sweep_amplitude_v,
+        settings=settings,
+        preferred_slope_rising=preferred_slope_rising,
+        modulation_frequency_hz=modulation_frequency_hz,
+    )
+    return candidates[0]
 
 
 # ---------------------------------------------------------------------------

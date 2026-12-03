@@ -37,6 +37,12 @@ class DevicePatch(BaseModel):
     parameters: Optional[Dict[str, Any]] = None
 
 
+class RestoreSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Only these parameters (default: every restorable one that differs).
+    names: Optional[list[str]] = None
+
+
 class ParamUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     value: Any
@@ -150,6 +156,36 @@ class AutoLockScanSettings(BaseModel):
             "Ignored when no sideband spacing was measured."
         ),
     )
+    hysteresis_per_volt_lower: float = Field(
+        default=0.085, ge=0.0, le=0.5,
+        description=(
+            "Piezo hysteresis: after a scan-geometry change a feature's apparent "
+            "position shifts by -h * dL sweep volts, dL being the change in the "
+            "LOWER scan endpoint (centre - amplitude). Used to pre-compensate "
+            "refinement centre moves and to identity-check the tracked candidate. "
+            "0 disables the compensation."
+        ),
+    )
+    hysteresis_tolerance_per_volt: float = Field(
+        default=0.015, ge=0.0, le=1.0,
+        description=(
+            "Prediction tolerance per volt of lower-endpoint change; the accepted "
+            "window around the predicted position is this * |dL| + hysteresis_floor_v."
+        ),
+    )
+    hysteresis_floor_v: float = Field(
+        default=0.015, ge=0.0, le=1.0,
+        description="Constant part of the hysteresis prediction tolerance, sweep volts.",
+    )
+    hysteresis_max_extra_tolerance_v: float = Field(
+        default=0.03, ge=0.0, le=1.0,
+        description=(
+            "Ceiling on the extra window a staged step/lock caller may add via "
+            "`selected.extra_tolerance_v`, sweep volts, used only when no "
+            "sideband spacing is known at the frame (with one, the window is "
+            "capped at 0.8 * spacing instead)."
+        ),
+    )
     single_error_min: float = Field(
         default=0.1, ge=0.0, le=4.0,
         description="Min stronger single lobe when single-side allowed (plot units).",
@@ -183,11 +219,127 @@ class AutoLockScanResult(BaseModel):
     # extras, so leaving it undeclared made every successful auto_lock_scan fail
     # response validation with a 500 -- after the lock had already started.
     discriminator_slope_v_per_mhz: Optional[float] = None
+    # Optional so payloads from before these fields existed stay valid. See
+    # AutoLockScanResult in auto_lock_scan.py for the exact definitions
+    # (feature_amplitude in particular: PDH lobe peak-to-peak on the
+    # unsmoothed trace, independent of `score`).
+    feature_amplitude: Optional[float] = None
+    sideband_offset_samples: Optional[float] = None
+    monitor_contrast: Optional[float] = None
+    crossing_index: Optional[float] = None
     detail: Optional[str] = None
     # A trajectory-aware run records every temporary geometry and detection so
     # operators can see when scan-history motion, rather than a bad lock point,
     # drove the refinement.
     refinement: Optional[dict[str, Any]] = None
+    # Host-side duration of the final register write/start-lock RPC calls.
+    # This does not claim to measure physical lock engagement.
+    handover_command_timing: Optional[dict[str, Any]] = None
+    # Identifies this attempt's lock-acquisition record (one per attempt).
+    # Optional so clients and payloads that predate it stay valid.
+    lock_acquisition_id: Optional[str] = None
+
+
+class StagedAutolockSelected(BaseModel):
+    """Locates a candidate on a specific, previously-returned frame.
+
+    The staged API never re-detects to find `target_index` -- the run keeps
+    the candidate list of the frame it belongs to (see `StagedAutolockRun` in
+    session.py) -- so `frame_id` must be the run's current latest frame or the
+    request is refused (409, stale).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    frame_id: int
+    target_index: int
+    # Extra hysteresis-window allowance the caller wants on top of the base
+    # `tolerance_v` (e.g. laser drift between frames). Capped server-side, see
+    # StagedAutolockHysteresis. 0 (default) enforces the base window exactly.
+    extra_tolerance_v: float = Field(default=0.0, ge=0.0, allow_inf_nan=False)
+
+
+class StagedAutolockGeometry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    center_v: float
+    amplitude_v: float
+
+
+class AutoLockCandidatesHysteresisSettings(BaseModel):
+    """The read-only `hysteresis_settings` block on every `auto_lock_candidates`
+    response: the device's effective auto-lock hysteresis model (the active
+    staged run's settings, else stored settings merged with the request body),
+    so a caller can predict ``-h_per_volt * delta_lower_v`` for a geometry change
+    made outside a staged run. Field for field ``hysteresis_per_volt_lower``,
+    ``hysteresis_tolerance_per_volt``, ``hysteresis_floor_v`` and
+    ``hysteresis_max_extra_tolerance_v`` of `AutoLockScanSettings`. Documentation
+    and contract test only: the endpoint returns a plain dict of this shape.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    h_per_volt: float
+    tolerance_per_volt: float
+    floor_v: float
+    max_extra_tolerance_v: float
+
+
+class StagedAutolockHysteresis(BaseModel):
+    """The `hysteresis` block on every staged `begin`/`step` response.
+
+    The signed piezo-hysteresis prediction for THIS step's geometry change: a
+    feature's apparent position shifts by ``predicted_shift_v = -h_per_volt *
+    delta_lower_v``, ``delta_lower_v`` being the change in the LOWER scan
+    endpoint ``(center_v - amplitude_v)`` from ``old_geometry`` to
+    ``new_geometry``. The caller's next selection must lie within
+    ``tolerance_v = hysteresis_tolerance_per_volt * |delta_lower_v| +
+    hysteresis_floor_v`` of ``previous target + predicted_shift_v`` or the
+    next `step`/`lock` refuses it (422). ``begin`` and a ``done`` step moved
+    nothing: ``delta_lower_v`` and ``predicted_shift_v`` are 0.0 and
+    ``tolerance_v`` is just the floor. Documentation and contract test only:
+    the staged endpoints return plain dicts of this shape.
+
+    ``tolerance_v`` is the BASE tolerance, and is what the per-candidate
+    ``identity_ok`` annotation uses (it cannot know the caller's extra). The
+    window actually enforced on a selection is ``tolerance_v +
+    selected.extra_tolerance_v``, capped for slip safety: at ``0.8 *
+    sideband_offset_v`` (total window) when a spacing is known at the frame,
+    else at ``tolerance_v + hysteresis_max_extra_tolerance_v``. It never drops
+    below ``tolerance_v``. The response of the step that judged a selection
+    reports it as ``applied_window_v`` (null when that call judged nothing:
+    the first step of a run) and in full as ``selection_window``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    h_per_volt: float
+    delta_lower_v: float
+    predicted_shift_v: float
+    tolerance_v: float
+    old_geometry: StagedAutolockGeometry
+    new_geometry: StagedAutolockGeometry
+    # Only on `step` responses: the window enforced on the selection that
+    # call consumed (see the class docstring), and its breakdown.
+    applied_window_v: Optional[float] = None
+    selection_window: Optional[dict[str, Any]] = None
+
+
+class StagedAutolockBeginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    settings: Optional[AutoLockScanSettings] = None
+    ttl_s: float = Field(default=60.0, gt=0.0, le=3600.0)
+
+
+class StagedAutolockRenewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ttl_s: float = Field(default=60.0, gt=0.0, le=3600.0)
+
+
+class StagedAutolockStepRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selected: StagedAutolockSelected
+
+
+class StagedAutolockLockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    selected: StagedAutolockSelected
 
 
 class AutoLockCalibrateRequest(BaseModel):
@@ -231,6 +383,7 @@ class AutoRelockStatus(BaseModel):
     last_attempt_at: Optional[float] = None
     last_success_at: Optional[float] = None
     last_failure_at: Optional[float] = None
+    last_lock_acquisition_id: Optional[str] = None
     last_error: Optional[str] = None
 
 
@@ -274,7 +427,8 @@ class LockAcceptanceSettings(BaseModel):
         default=300, ge=0, le=60000,
         description=(
             "Dwell after a sweep-geometry write before the trace is believed, and "
-            "the handover interval a measured drift is charged against."
+            "the configured duration used by one-shot drift projection. Physical "
+            "lock-engagement duration is not measured by the gateway."
         ),
     )
 
@@ -367,9 +521,17 @@ class PostgresManualLockConfig(BaseModel):
     port: int = Field(default=5432, ge=1, le=65535)
     database: str = "experiment_db"
     user: str = "admin"
-    password: str = "adminpassword"
+    # Write-only. Responses carry "" plus password_set; a blank password in a
+    # PUT keeps the stored one.
+    password: str = ""
+    password_set: Optional[bool] = None
     sslmode: Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"] = "prefer"
     connect_timeout_s: float = Field(default=3.0, ge=0.1, le=120.0)
+    # PostgreSQL schema holding the lock-acquisition tables.
+    db_schema: str = Field(default="linien", pattern=r"^[a-z_][a-z0-9_]{0,62}$")
+    # Local spool retention (records awaiting or already sent to PostgreSQL).
+    spool_max_records: int = Field(default=10_000, ge=100, le=1_000_000)
+    spool_max_age_days: float = Field(default=30.0, ge=1.0, le=3650.0)
 
 
 class PostgresManualLockStatus(BaseModel):
@@ -385,6 +547,14 @@ class PostgresManualLockStatus(BaseModel):
     write_error_count: int = 0
     dropped_count: int = 0
     queue_size: int = 0
+    # Local spool: awaiting first send / backing off after a temporary
+    # failure / acknowledged by PostgreSQL / rejected permanently.
+    pending_count: int = 0
+    retrying_count: int = 0
+    persisted_count: int = 0
+    failed_count: int = 0
+    schema_ok: Optional[bool] = None
+    schema_error: Optional[str] = None
 
 
 class PostgresManualLockState(BaseModel):

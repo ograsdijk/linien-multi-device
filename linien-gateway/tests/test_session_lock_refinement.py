@@ -24,6 +24,11 @@ import pytest
 import app.session as session_module
 from app.auto_lock_scan import AutoLockScanResult, AutoLockScanSettings
 from app.lock_acceptance import AcceptanceSettings
+from app.lock_refinement import (
+    bounded_recenter_v,
+    center_step_allowance_v,
+    min_safe_amplitude_v,
+)
 from app.session import DeviceSession
 
 FEATURE_V = 0.20
@@ -93,6 +98,14 @@ class FakeControl:
     def __init__(self, board: FakeBoard) -> None:
         self.board = board
 
+    def exposed_pause_acquisition(self) -> None:
+        self.board.parameters.pause_acquisition = FakeParam(True)
+        self.board.parameters.pause_acquisition._cached_value = True
+
+    def exposed_continue_acquisition(self) -> None:
+        self.board.parameters.pause_acquisition.value = False
+        self.board.parameters.pause_acquisition._cached_value = False
+
     def exposed_write_registers(self) -> None:
         self.board.on_write_registers()
 
@@ -142,6 +155,11 @@ def _make_session(
     board.plot_state = session.plot_state
 
     session.auto_lock_scan_settings["half_range_sweep_v"] = HALF_RANGE_V
+    # The walk tests below feed the walk hand-written detection sequences whose
+    # moves are not the physical -h * dL shift, and pin the final gate, the
+    # sideband identity and the drift rules -- not the hysteresis window, which
+    # has its own tests (test_hysteresis_window.py). A one-volt floor opens it.
+    session.auto_lock_scan_settings["hysteresis_floor_v"] = 1.0
     settings = {
         "enabled": True,
         "capture_fraction": 0.5,
@@ -496,21 +514,37 @@ def test_one_processed_frame_is_not_accepted_as_proof_of_a_fresh_sweep(monkeypat
 def test_a_second_frame_confirms_the_sweep_post_dates_the_move(monkeypatch):
     import threading
 
+    first_seen = threading.Event()
+
+    class ObservedPlotState(SteppedPlotState):
+        @property
+        def last_unlocked_trace_at(self):
+            stamp = self._stamp
+            if stamp > moved_at:
+                first_seen.set()
+            return stamp
+
+        @last_unlocked_trace_at.setter
+        def last_unlocked_trace_at(self, value):
+            self._stamp = value
+
     session, _board = _make_session(monkeypatch, _no_error)
-    stepped = SteppedPlotState()
+    stepped = ObservedPlotState()
     session.plot_state = stepped
     moved_at = time.time()
-    time.sleep(0.01)
 
     def _deliver_two() -> None:
-        time.sleep(0.05)
+        time.sleep(0.01)
         stepped.deliver()
-        time.sleep(0.05)
-        stepped.deliver()
+        # Ensure the waiter observes the first frame before replacing its stamp.
+        # A scheduling delay must not collapse both test events into one observation.
+        if first_seen.wait(timeout=2.0):
+            stepped.deliver()
 
-    threading.Thread(target=_deliver_two, daemon=True).start()
-
+    thread = threading.Thread(target=_deliver_two, daemon=True)
+    thread.start()
     assert session._wait_for_fresh_unlocked_trace(moved_at, 2.0) is True
+    thread.join(timeout=2.0)
 
 
 def test_the_wait_budget_is_per_frame(monkeypatch):
@@ -970,7 +1004,7 @@ def test_losing_the_feature_while_narrowing_does_not_fall_back(monkeypatch):
 # walk never recovered: the next coarse detection came back 255 mV away.
 
 def _recenter(center, target, amplitude):
-    return DeviceSession._bounded_recenter_v(center, target, amplitude)
+    return bounded_recenter_v(center, target, amplitude)
 
 
 def test_the_rail_clamp_cannot_exceed_the_step_bound():
@@ -1262,10 +1296,10 @@ def test_the_centre_step_is_bounded_by_the_signal_not_the_scan_width():
     """0.25 x a 0.6 V half-range is 150 mV -- 4.6 sideband spacings on this
     device, enough for one step to vault over a neighbouring feature. The scan
     width is an operator setting; the distance to the next feature is not."""
-    scan_width_bound = DeviceSession._bounded_recenter_v(0.2, 1.0, 0.6)
+    scan_width_bound = bounded_recenter_v(0.2, 1.0, 0.6)
     assert scan_width_bound == pytest.approx(0.35)  # 150 mV
 
-    signal_bound = DeviceSession._bounded_recenter_v(
+    signal_bound = bounded_recenter_v(
         0.2, 1.0, 0.6, signal_width_v=2 * 0.0325, max_signal_widths=1.0
     )
     assert signal_bound == pytest.approx(0.2 + 0.065)  # one signal width
@@ -1274,14 +1308,14 @@ def test_the_centre_step_is_bounded_by_the_signal_not_the_scan_width():
 def test_the_scan_width_rule_still_caps_a_huge_signal_width():
     """Whichever is tighter: a broad signal must not license a bigger step than
     the scan-width rule allowed."""
-    moved = DeviceSession._bounded_recenter_v(
+    moved = bounded_recenter_v(
         0.0, 1.0, 0.4, signal_width_v=0.9, max_signal_widths=4.0
     )
     assert moved == pytest.approx(0.1)  # 0.25 x 0.4, not 4 x 0.9
 
 
 def test_an_unmeasured_signal_width_falls_back_to_the_scan_rule():
-    moved = DeviceSession._bounded_recenter_v(
+    moved = bounded_recenter_v(
         0.0, 1.0, 0.6, signal_width_v=None, max_signal_widths=1.0
     )
     assert moved == pytest.approx(0.15)
@@ -1299,63 +1333,67 @@ def test_the_allowance_is_the_same_for_a_width_change_and_a_centre_step():
     settings = AutoLockScanSettings.from_mapping(
         {"signal_type": "pdh", "max_center_step_signal_widths": 1.0}
     )
-    allowance = DeviceSession._center_step_allowance_v(settings, 0.6, 0.0325)
+    allowance = center_step_allowance_v(settings, 0.6, 0.0325)
     assert allowance == pytest.approx(0.065)  # one signal width, not 0.25 x 0.6
 
-    step = DeviceSession._bounded_recenter_v(
+    step = bounded_recenter_v(
         0.0, 1.0, 0.6, signal_width_v=2 * 0.0325, max_signal_widths=1.0
     )
     assert step == pytest.approx(allowance)
 
 
-def test_a_narrowing_that_moves_the_feature_too_far_gentles_the_next_one(monkeypatch):
-    """The field numbers: a 50% width cut moved the target 73 mV against a
-    65 mV allowance, so the next cut must be gentler than 50%."""
-    session, _board = _make_session(
-        monkeypatch, _no_error, approach={"enabled": False}
-    )
-    session.auto_lock_scan_settings["half_range_sweep_v"] = FIELD_HALF_RANGE_V
-    # Pinned, not inherited: this test is about how one cut sizes the next, so
-    # the goal must not move when the default lock width is retuned.
-    session.auto_lock_scan_settings["min_signal_scan_fraction"] = 0.25
-    widths: list[float] = []
-    monkeypatch.setattr(
-        session, "_set_sweep_geometry",
-        lambda c, a, settle_s=0.0: (widths.append(a), time.time())[1],
-    )
-    monkeypatch.setattr(session, "_restore_sweep_geometry", lambda c, a: True)
-    # Each capture reports the geometry it was asked for, and a target that has
-    # moved 73 mV per 50% width cut -- 146 mV per unit fraction.
-    state = {"target": 0.5457}
+def test_a_wide_hysteresis_tolerance_gentles_the_walks_first_cut(monkeypatch):
+    """Nothing is learned between stages any more: the walk gentles a cut only
+    when the model's UNCERTAINTY for it (tol * amplitude per unit width
+    fraction) exceeds the centre-step allowance. Same field geometry, run twice:
+    the default tolerance leaves the 50% schedule alone, a wide one
+    (0.5 per V: 0.3 V of uncertainty per unit fraction against a 65 mV allowance)
+    forces a strictly gentler first cut."""
 
-    def _capture(settings, traces=None, after=None):
-        amplitude = widths[-1]
-        state["target"] -= 0.1464 * (1.0 - amplitude / 0.6) if amplitude < 0.6 else 0.0
-        return _result(state["target"], 0.0325), 0.4, amplitude, 0.001778 * 2047 / (2 * amplitude)
-
-    monkeypatch.setattr(session, "_capture_auto_lock_target", _capture)
-
-    try:
-        session._trajectory_refine_auto_lock(
-            AutoLockScanSettings.from_mapping(session.auto_lock_scan_settings),
-            AcceptanceSettings.from_mapping(session.lock_acceptance_settings),
-            0.4, 0.6,
-            initial_target=_result(0.5457, 0.0325),
-            initial_center_v=0.4, initial_amplitude_v=0.6,
-            initial_resolution=3.03,
-            initial_detector="strict", trace_length=2048,
+    def first_cut(tolerance_per_volt: float | None) -> float:
+        session, _board = _make_session(
+            monkeypatch, _no_error, approach={"enabled": False}
         )
-    except session_module.TrajectoryRefinementAborted:
-        pass  # convergence is not what this asserts
+        session.auto_lock_scan_settings["half_range_sweep_v"] = FIELD_HALF_RANGE_V
+        # Pinned, not inherited: the goal must not move when the default lock
+        # width is retuned.
+        session.auto_lock_scan_settings["min_signal_scan_fraction"] = 0.25
+        if tolerance_per_volt is not None:
+            session.auto_lock_scan_settings[
+                "hysteresis_tolerance_per_volt"
+            ] = tolerance_per_volt
+        widths: list[float] = []
+        monkeypatch.setattr(
+            session, "_set_sweep_geometry",
+            lambda c, a, settle_s=0.0: (widths.append(a), time.time())[1],
+        )
+        monkeypatch.setattr(session, "_restore_sweep_geometry", lambda c, a: True)
+        # Each capture reports the geometry it was asked for; the target sits
+        # where the model predicts it, so no stage is refused on position.
+        monkeypatch.setattr(
+            session, "_capture_auto_lock_target",
+            lambda settings, traces=None, after=None: (
+                _result(0.5457, 0.0325), 0.4, widths[-1],
+                0.001778 * 2047 / (2 * widths[-1]),
+            ),
+        )
+        try:
+            session._trajectory_refine_auto_lock(
+                AutoLockScanSettings.from_mapping(session.auto_lock_scan_settings),
+                AcceptanceSettings.from_mapping(session.lock_acceptance_settings),
+                0.4, 0.6,
+                initial_target=_result(0.5457, 0.0325),
+                initial_center_v=0.4, initial_amplitude_v=0.6,
+                initial_resolution=3.03,
+                initial_detector="strict", trace_length=2048,
+            )
+        except session_module.TrajectoryRefinementAborted:
+            pass  # convergence is not what this asserts
+        assert widths
+        return 1.0 - widths[0] / 0.6
 
-    assert len(widths) >= 2
-    first_cut = 1.0 - widths[0] / 0.6
-    second_cut = 1.0 - widths[1] / widths[0]
-    assert first_cut == pytest.approx(0.5)      # no measurement yet
-    assert second_cut < first_cut, (
-        f"kept cutting {second_cut:.0%} after a {first_cut:.0%} cut moved the "
-        "feature past its allowance"
-    )
+    assert first_cut(None) == pytest.approx(0.5)
+    assert first_cut(0.5) < 0.5 - 0.05
 
 
 # --------------------------------------------- the sweep rails (field case)
@@ -1368,8 +1406,8 @@ def test_a_narrowing_that_moves_the_feature_too_far_gentles_the_next_one(monkeyp
 # outward with the amplitude.
 
 def test_the_minimum_safe_amplitude_keeps_the_target_in_view():
-    safe = DeviceSession._min_safe_amplitude_v(
-        amplitude_v=0.8, offset_v=0.39, shift_per_fraction=0.136, floor_v=0.128
+    safe = min_safe_amplitude_v(
+        amplitude_v=0.8, offset_v=0.39, uncertainty_per_fraction=0.136, floor_v=0.128
     )
     assert safe is not None
     assert 0.45 < safe < 0.55              # a real cut, not a token one
@@ -1378,8 +1416,8 @@ def test_the_minimum_safe_amplitude_keeps_the_target_in_view():
 
 
 def test_no_narrowing_is_safe_when_the_target_is_beyond_the_whole_scan():
-    assert DeviceSession._min_safe_amplitude_v(
-        amplitude_v=0.8, offset_v=0.95, shift_per_fraction=0.136, floor_v=0.128
+    assert min_safe_amplitude_v(
+        amplitude_v=0.8, offset_v=0.95, uncertainty_per_fraction=0.136, floor_v=0.128
     ) is None
 
 
@@ -1427,14 +1465,14 @@ def test_a_rail_pinned_walk_narrows_instead_of_stalling(monkeypatch):
 
     narrowed = [w for w in widths if w < 0.8 - 1e-9]
     assert narrowed, "pinned at the rail and never changed the width"
-    assert narrowed[0] < 0.6  # a useful cut, moving the rail outward
+    assert narrowed[0] <= 0.6 + 1e-9  # guarded cut, moving the rail outward
 
 
 def test_a_centre_on_the_rail_is_recognised_despite_float_noise():
     """1.0 - 0.8 is 0.19999999999999996; a centre reading back as 0.2 is on the
     rail, not past it. An exact comparison let 4e-17 decide whether the rails
     applied at all."""
-    pinned = DeviceSession._bounded_recenter_v(
+    pinned = bounded_recenter_v(
         0.2, 0.59, 0.8, signal_width_v=0.064, max_signal_widths=1.0
     )
     assert pinned == pytest.approx(1.0 - 0.8, abs=1e-12)
@@ -1487,7 +1525,11 @@ def test_a_rail_blocked_narrowing_never_cuts_below_the_safe_floor(monkeypatch):
     # the centre closes part of the gap in the same write, so a smaller
     # amplitude is legitimately safe.
     for center, amplitude in narrowed:
-        residual = abs(target - center)
+        # Judged where the hysteresis model says the feature lands after this
+        # write (-h * the lower-endpoint change since the start at 0.2 / 0.8),
+        # which is what the planner now protects.
+        landing = target - 0.085 * ((center - amplitude) - (0.2 - 0.8))
+        residual = abs(landing - center)
         assert residual <= 0.9 * amplitude + 1e-9, (
             f"cut to +/-{amplitude:.4f} V around {center:.4f} V, leaving the "
             f"target {residual:.4f} V out -- cropped out of its own window"
@@ -1498,17 +1540,16 @@ def test_a_rail_blocked_narrowing_never_cuts_below_the_safe_floor(monkeypatch):
     )
 
 
-# -------------------------- the shift estimate measures the actuator, not the
-# -------------------------- disagreement between two detectors
+# ------------------- the shift is predicted by the model, never latched
 #
 # Field payload, centre 0.2 V amplitude 0.8 V: the initial coarse detection put
 # the feature at 0.5341 V and the first (strict) narrowing stage at 0.4312 V.
-# The walk recorded the 103 mV difference as a width-induced shift, inferred
-# 0.206 V per unit fractional width change, and from then on the predicted
-# shift consumed the entire stage allowance -- so the very next stage narrowed
-# with a centre budget of 7e-18 V. That is the "narrows without recentring"
-# the operator sees. The two numbers were measured by different detectors on
-# different crossings; their difference is not a shift.
+# The walk used to record the 103 mV difference as a width-induced shift,
+# infer a per-fraction coefficient and max-latch it, so the predicted shift
+# then consumed the entire stage allowance of every later stage: one
+# contaminated reading (two detectors on different crossings) throttled the
+# rest of the walk. The shift is now the hysteresis model's -h * dL; a stage
+# only RECORDS what it measured beside that prediction.
 
 def _shift_walk(monkeypatch, *, strict_raises: bool):
     """Narrow once from a coarse initial detection, with the feature apparently
@@ -1546,19 +1587,25 @@ def _shift_walk(monkeypatch, *, strict_raises: bool):
     return narrows[0]
 
 
-def test_a_shift_measured_across_a_detector_change_is_not_charged_to_the_budget(
-    monkeypatch,
+@pytest.mark.parametrize("strict_raises", [False, True])
+def test_a_stage_records_measured_against_predicted_shift_for_either_detector(
+    monkeypatch, strict_raises
 ):
-    # coarse -> strict across the write: nothing may be inferred about the actuator.
-    assert _shift_walk(monkeypatch, strict_raises=False)["shift_per_fraction_v"] is None
-
-
-def test_a_shift_measured_by_one_detector_twice_is_charged_to_the_budget(monkeypatch):
-    # coarse -> coarse: the same detector on both sides, so this is a measurement.
-    narrow = _shift_walk(monkeypatch, strict_raises=True)
-    assert narrow["shift_per_fraction_v"] == pytest.approx(
-        abs(0.4312 - 0.5341) / (1.0 - narrow["amplitude_v"] / 0.8), rel=0.02
+    """The record is the model's, not a learned coefficient: the same numbers
+    whichever detector served the stage, and nothing latched for later stages."""
+    narrow = _shift_walk(monkeypatch, strict_raises=strict_raises)
+    assert "shift_per_fraction_v" not in narrow
+    record = narrow["hysteresis"]
+    # dL = (0.2649 - 0.4) - (0.2 - 0.8): the lower endpoint rose 464.9 mV.
+    assert record["delta_lower_v"] == pytest.approx(0.4649)
+    assert record["predicted_shift_v"] == pytest.approx(-0.085 * 0.4649)
+    assert record["measured_shift_v"] == pytest.approx(0.4312 - 0.5341)
+    assert record["residual_v"] == pytest.approx(
+        (0.4312 - 0.5341) + 0.085 * 0.4649
     )
+    assert record["tolerance_v"] == pytest.approx(1.0 + 0.015 * 0.4649)  # opened floor
+    assert record["old_geometry"] == {"center_v": 0.2, "amplitude_v": 0.8}
+    assert record["new_geometry"] == {"center_v": 0.2649, "amplitude_v": 0.4}
 
 
 def test_every_refinement_geometry_write_waits_for_the_calibrated_settle(monkeypatch):
@@ -1705,6 +1752,7 @@ def test_a_slow_drift_measured_over_seconds_still_locks(monkeypatch):
     session = _drift_session(monkeypatch, drift_mv=3.326, interval_s=1.5)
     result, refinement = _drift_walk(session)
     assert refinement["stages"][-1]["kind"] == "final_verify"
+    assert refinement["stages"][-1]["acceptance_passed"] is True
     assert result.target_voltage == pytest.approx(0.5091693630289127 + 3.326e-3)
 
 
@@ -1716,7 +1764,12 @@ def test_the_same_displacement_over_a_short_interval_does_not(monkeypatch):
         _drift_walk(session)
     failure = excinfo.value.refinement["failure"]
     assert "drifting at 33.26 mV/s" in failure
-    assert "during the 300 ms handover" in failure
+    assert "under the configured 300 ms" in failure
+    final_verify = excinfo.value.refinement["stages"][-1]
+    assert final_verify["acceptance_passed"] is False
+    assert final_verify["acceptance_policy"] == "one_shot_configured_handover_rate_projection"
+    assert final_verify["handover_duration_source"] == "configured_assumption_not_measured"
+    assert final_verify["time_since_last_geometry_change_s"] is not None
     assert excinfo.value.failure_kind == "position"
 
 
@@ -1736,3 +1789,52 @@ def test_two_detections_past_the_neighbour_bound_are_a_different_crossing(monkey
         _drift_walk(session)
     assert "not the same crossing" in excinfo.value.refinement["failure"]
     assert excinfo.value.failure_kind == "identity"
+
+
+def test_failed_detection_retains_exact_frame_for_replay(monkeypatch):
+    session, _board = _make_session(monkeypatch, _no_error)
+    error = np.array([0.1, -0.2, 0.3])
+    monitor = np.array([0.4, 0.5, 0.6])
+    monkeypatch.setattr(session, "_snapshot_auto_lock_traces_with_frame",
+                        lambda: (error, monitor, 42, 101.0))
+    monkeypatch.setattr(session, "_snapshot_sweep_params",
+                        lambda **kwargs: (0.2, 0.4, False, 1e7))
+    session._last_sweep_geometry_write_completed_at = 100.0
+
+    def reject(**kwargs):
+        raise ValueError("no extrema in exact frame")
+
+    monkeypatch.setattr(session_module, "find_auto_lock_target", reject)
+    with session._collect_refinement_detection_frames() as frames:
+        session._set_refinement_detection_geometry(
+            center_v=0.2, amplitude_v=0.4, freshness_after=100.5,
+        )
+        with pytest.raises(ValueError, match="no extrema"):
+            session._capture_auto_lock_target(AutoLockScanSettings())
+    assert len(frames) == 1
+    frame = frames[0]
+    assert frame["frame"]["frame_id"] == 42
+    assert frame["frame"]["acquired_at"] == 101.0
+    assert frame["frame"]["preferred_slope_rising"] is False
+    assert frame["error_trace_v"] == error.tolist()
+    assert frame["monitor_trace_v"] == monitor.tolist()
+    assert frame["seconds_from_geometry_write_to_frame"] == 1.0
+    assert frame["detector_error"] == "no extrema in exact frame"
+    assert getattr(session._refinement_detection_diagnostics, "frames", None) is None
+
+
+def test_staged_trace_is_from_analysed_frame_not_current_frame(monkeypatch):
+    session, _board = _make_session(monkeypatch, _no_error)
+    requested = []
+
+    def cached(frame_id):
+        requested.append(frame_id)
+        return [0.1, -0.2, 0.3] if frame_id == 42 else None
+
+    monkeypatch.setattr(session, "unlocked_trace_for_frame", cached)
+    frame = {"frame_id": 42, "sweep_center_v": 0.2, "sweep_amplitude_v": 0.4}
+    trace = session._staged_frame_trace(frame)
+    assert requested == [42]
+    assert trace == {"frame_id": 42, "sweep_center": 0.2, "sweep_amplitude": 0.4,
+                     "n_points": 3, "combined_error": [0.1, -0.2, 0.3]}
+    assert session._staged_frame_trace({"frame_id": 43}) is None

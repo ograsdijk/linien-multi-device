@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
 import threading
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, List
+from typing import Any, List, Literal
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,11 +52,19 @@ from .board_event_store import (
 from .diagnosis import DiagnosisProbe
 from .influx_writer import InfluxLineWriter
 from .log_store import LogStore
-from .manual_lock_postgres import LockResultPostgresService
+from .manual_lock_postgres import (
+    INCLUDE_GROUPS,
+    LOCK_COMMAND_STATUSES,
+    LOCK_SOURCES,
+    VERIFICATION_STATUSES,
+    LockResultPostgresService,
+    RecordFilters,
+)
 from .path_utils import find_repo_root, resolve_repo_path
 from .psd_store import PsdStore
 from .rp_telemetry import RpTelemetryManager
 from .schemas import (
+    RestoreSettingsRequest,
     AutoLockCalibrateRequest,
     AutoLockCalibrationResult,
     AutoLockScanResult,
@@ -84,11 +94,15 @@ from .schemas import (
     SimultaneousAcquireIn,
     SimultaneousStartPsd,
     SimultaneousSweepIn,
+    StagedAutolockBeginRequest,
+    StagedAutolockLockRequest,
+    StagedAutolockRenewRequest,
+    StagedAutolockStepRequest,
     StartPsdAcquisition,
     StopTask,
 )
 from .serializers import UNSERIALIZABLE, to_jsonable
-from .session import DeviceSession
+from .session import DeviceSession, StagedAutolockError
 from .session_registry import SessionRegistry
 from .stream import WebsocketManager
 
@@ -842,11 +856,46 @@ def reboot_device(key: str, response: Response) -> dict:
     return {"ok": True, "operation_id": recovery["operation_id"]}
 
 
+LOCK_ACQUISITION_ID_HEADER = "X-Lock-Acquisition-Id"
+
+
+def _lock_attempt_http_error(
+    status_code: int, detail: Any, exc: BaseException
+) -> HTTPException:
+    """An HTTPException that also identifies the failed lock attempt, if any.
+
+    A dict ``detail`` gains a ``lock_acquisition_id`` key. A string ``detail``
+    stays a string -- clients parse it -- and the ID goes in the
+    ``X-Lock-Acquisition-Id`` header instead. An attempt refused by a precheck
+    (not connected, already locked, actuator busy) never started, so it has no
+    ID and gets neither.
+    """
+    acquisition_id = getattr(exc, "lock_acquisition_id", None)
+    if not isinstance(acquisition_id, str):
+        return HTTPException(status_code=status_code, detail=detail)
+    if isinstance(detail, dict):
+        return HTTPException(
+            status_code=status_code,
+            detail={**detail, "lock_acquisition_id": acquisition_id},
+            headers={LOCK_ACQUISITION_ID_HEADER: acquisition_id},
+        )
+    return HTTPException(
+        status_code=status_code,
+        detail=detail,
+        headers={LOCK_ACQUISITION_ID_HEADER: acquisition_id},
+    )
+
+
 @app.post("/api/devices/{key}/control/start_lock")
 def start_lock(key: str) -> dict:
+    """Start a manual lock.
+
+    Returns ``{"ok": true, "lock_acquisition_id": "<uuid>"}``; the session
+    records the attempt (trace copied before the lock command) under that ID.
+    """
     session = _get_session(key)
     try:
-        session.start_lock()
+        acquisition_id = session.start_lock()
     except ValueError as exc:
         _emit_log(
             level=logging.ERROR,
@@ -854,9 +903,12 @@ def start_lock(key: str) -> dict:
             code="manual_lock_failed",
             message="Manual lock failed.",
             device_key=key,
-            details={"error": str(exc)},
+            details={
+                "error": str(exc),
+                "lock_acquisition_id": getattr(exc, "lock_acquisition_id", None),
+            },
         )
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise _lock_attempt_http_error(422, str(exc), exc)
     except RuntimeError as exc:
         _emit_log(
             level=logging.ERROR,
@@ -864,62 +916,24 @@ def start_lock(key: str) -> dict:
             code="manual_lock_failed",
             message="Manual lock failed.",
             device_key=key,
-            details={"error": str(exc)},
+            details={
+                "error": str(exc),
+                "lock_acquisition_id": getattr(exc, "lock_acquisition_id", None),
+            },
         )
-        raise HTTPException(status_code=409, detail=str(exc))
+        raise _lock_attempt_http_error(409, str(exc), exc)
+    response: dict[str, Any] = {"ok": True}
+    if isinstance(acquisition_id, str):
+        response["lock_acquisition_id"] = acquisition_id
     _emit_log(
         level=logging.INFO,
         source="lock",
         code="manual_lock_attempt",
         message="Manual lock command accepted.",
         device_key=key,
+        details={"lock_acquisition_id": response.get("lock_acquisition_id")},
     )
-    try:
-        device = device_store.get_device(key)
-        device_name = device.name if device is not None else key
-        row = session.build_manual_lock_row(
-            device_name=device_name,
-            device_key=key,
-            lock_source="manual_lock",
-        )
-        enqueued = lock_result_postgres.enqueue_lock_result(row)
-        if not enqueued:
-            details: dict[str, Any] = {"error": "enqueue_rejected"}
-            if hasattr(lock_result_postgres, "get_state"):
-                try:
-                    state = lock_result_postgres.get_state()
-                    status = state.get("status", {}) if isinstance(state, dict) else {}
-                    if isinstance(status, dict):
-                        details["last_error"] = status.get("last_error")
-                        details["active"] = status.get("active")
-                except Exception:
-                    logger.debug(
-                        "Failed reading postgres state after manual enqueue rejection",
-                        exc_info=True,
-                    )
-            _emit_log(
-                level=logging.WARNING,
-                source="postgres",
-                code="lock_result_postgres_enqueue_rejected",
-                message="Lock-result postgres enqueue rejected.",
-                device_key=key,
-                details=details,
-            )
-    except Exception as exc:  # noqa: BLE001 - best effort logging hook
-        logger.warning(
-            "Lock-result postgres enqueue failed device=%s",
-            key,
-            exc_info=True,
-        )
-        _emit_log(
-            level=logging.WARNING,
-            source="postgres",
-            code="lock_result_postgres_enqueue_failed",
-            message="Lock-result postgres enqueue failed.",
-            device_key=key,
-            details={"error": str(exc)},
-        )
-    return {"ok": True}
+    return response
 
 
 @app.get("/api/devices/{key}/lock-indicator")
@@ -1006,15 +1020,18 @@ async def start_sweep_simultaneous(body: SimultaneousSweepIn) -> dict:
 
 
 async def _trigger_and_acquire(
-    connected: list[tuple[str, DeviceSession]], timeout_s: float | None
+    connected: list[tuple[str, DeviceSession]],
+    timeout_s: float | None,
+    skip_frames: int = 1,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Stop, synchronously restart, then capture one trace per device.
 
     Phase 1 parks every device's sweep at center (the "stop"). Phase 2 fires a
     synchronized ``logic_sweep_run`` 0->1 edge across all of them (the "start at
     roughly the same time"). Phase 3 captures each device's next complete sweep
-    frame. Devices keep sweeping afterward. Per-device failures land in
-    ``skipped`` rather than failing the whole batch.
+    frame, after discarding ``skip_frames`` fresh frames (see
+    ``wait_for_fresh_trace``). Devices keep sweeping afterward. Per-device
+    failures land in ``skipped`` rather than failing the whole batch.
     """
     traces: dict[str, Any] = {}
     skipped: dict[str, str] = {}
@@ -1044,7 +1061,7 @@ async def _trigger_and_acquire(
     async def _capture(key: str, session: DeviceSession):
         try:
             return key, await asyncio.to_thread(
-                session.wait_for_fresh_trace, timeout_s
+                session.wait_for_fresh_trace, timeout_s, skip_frames
             )
         except (ValueError, RuntimeError) as exc:
             return key, exc
@@ -1109,26 +1126,145 @@ def start_autolock(key: str, payload: RangeSelection) -> dict:
 
 
 @app.post("/api/devices/{key}/control/auto_lock_candidates")
-def auto_lock_candidates(key: str, payload: AutoLockScanSettings | None = None) -> dict:
-    """Detect a lockable target on the current scan WITHOUT locking.
+async def auto_lock_candidates(
+    key: str,
+    payload: AutoLockScanSettings | None = None,
+    acquire: bool = False,
+    timeout_s: float | None = None,
+    detector: Literal["strict", "coarse", "auto"] = "strict",
+    include_coarse: bool = False,
+    coarse_min_relative_score: float | None = Query(default=None, gt=0.0, le=1.0),
+    coarse_max_candidates: int | None = Query(default=None, ge=1, le=64),
+    skip_frames: int = Query(default=1, ge=1, le=4),
+    include_trace: bool = False,
+) -> dict:
+    """Detect lockable target(s) on the current scan WITHOUT locking.
 
-    Returns {"found": bool, "candidate": <AutoLockScanResult>|null, "reason": str|null}.
-    With no body, uses the device's stored auto-lock-scan settings. Lets an orchestrator
-    probe for an error signal (e.g. while stepping the NLTL offset) before committing to a
-    lock via auto_lock_scan.
+    Returns {"found", "candidate", "candidates", "reason", "frame"}: `candidates` is
+    every accepted crossing (desc score, see find_auto_lock_candidates), `candidate` is
+    the best-score one, and `frame` reports the identity/geometry of the analysed frame
+    (frame_id, acquired_at, sweep center/amplitude, n_points, modulation_frequency_hz,
+    sideband_spacing_samples, noise_floor).
+    `hysteresis_settings` {h_per_volt, tolerance_per_volt, floor_v,
+    max_extra_tolerance_v} is the device's effective auto-lock hysteresis model (the
+    active staged run's settings, else stored settings merged with the request body),
+    so a caller can predict `-h_per_volt * dL` for a geometry change made outside a
+    staged run. Read-only; the staged `hysteresis` block is unchanged.
+
+    With no body, uses the device's stored auto-lock-scan settings. With `acquire=true`,
+    atomically triggers a NEW frame (the same restart-and-capture mechanism as
+    `acquire_scan`) and detects on exactly that frame; with the default `acquire=false`
+    it detects on the latest cached frame. `timeout_s` only applies to `acquire=true`.
+    `detector` picks the detection when no staged run owns it: `strict` (default),
+    `coarse`, or `auto` (strict falling back to coarse, as a staged run does); the
+    response's `detector` says which one produced `candidates`.
+    `include_coarse=true` adds read-only `coarse_candidates` + `coarse_frame` (the
+    coarse detector's plausible candidates) when `candidates` came from the strict
+    detector -- for serrodyne order identification only: never stored in a staged
+    run, never valid for `target_index`/lockability. `coarse_min_relative_score` /
+    `coarse_max_candidates` override the coarse detector's cut-offs for that block.
+    `skip_frames` (acquire=true only) discards that many fresh frames after the
+    sweep restart before capturing; a caller that just changed something the
+    trace depends on (e.g. NLTL power) passes 2 so a frame already in flight
+    when the request arrived can never be the one analysed.
+    `include_trace=true` adds `trace` -- the combined-error trace (volts) of
+    exactly the analysed frame, with its frame_id and sweep geometry -- so a
+    caller measuring on the raw trace uses the same frame as the detection.
+    Lets an orchestrator probe for an error signal (e.g. while stepping the NLTL offset)
+    before committing to a lock via auto_lock_scan. Read-only: never locks, never moves
+    the sweep center/amplitude (beyond the sweep restart `acquire=true` already does
+    to capture a fresh frame), never persists settings.
     """
     device = _get_device_or_404(key)
     session = _session_for_device(device)
-    settings_payload = payload.model_dump() if payload is not None else None
+    settings_payload = (
+        payload.model_dump(exclude_unset=True) if payload is not None else None
+    )
+    min_frame_id: int | None = None
+    if acquire:
+        # Refuse a locked device BEFORE triggering a sweep restart: the
+        # restart-and-capture mechanism switches the lock OFF via
+        # start_sweep(), which must never happen as a side effect of what is
+        # documented as a read-only, never-locks endpoint (fix #1). An active
+        # staged run does NOT refuse this call -- the orchestrator probing
+        # with acquire=true while a run is active is explicitly allowed.
+        try:
+            await asyncio.to_thread(session.auto_lock_candidates_acquire_precheck)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        traces, skipped = await _trigger_and_acquire(
+            [(key, session)], timeout_s, skip_frames
+        )
+        if key not in traces:
+            raise HTTPException(
+                status_code=409, detail=skipped.get(key, "Failed to acquire trace")
+            )
+        min_frame_id = traces[key].get("frame_id")
     try:
-        candidate = session.auto_lock_detect(settings_payload)
+        # Detection reads sweep params over rpyc and runs the detector: keep it off
+        # the event loop, as every other session call from an async route does.
+        result = await asyncio.to_thread(
+            functools.partial(
+                session.auto_lock_candidates_detect,
+                settings_payload,
+                detector,
+                include_coarse=include_coarse,
+                coarse_min_relative_score=coarse_min_relative_score,
+                coarse_max_candidates=coarse_max_candidates,
+            )
+        )
     except RuntimeError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    except ValueError as exc:
-        # No qualifying crossing (or trace not ready) — not an error; the caller should
-        # adjust the offset (e.g. NLTL) and retry.
-        return {"found": False, "candidate": None, "reason": str(exc)}
-    return {"found": True, "candidate": candidate, "reason": None}
+    # The sweep keeps running, so the analysed frame may be a newer one than the
+    # acquired frame -- still after the trigger and at the same geometry. It must
+    # never be an OLDER one; `frame` always reports the frame actually analysed.
+    analysed_id = (result.get("frame") or {}).get("frame_id")
+    if (
+        min_frame_id is not None
+        and analysed_id is not None
+        and int(analysed_id) < int(min_frame_id)
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Analysed frame {analysed_id} predates the acquired frame {min_frame_id}."
+            ),
+        )
+    # A read-only call made while a staged auto-lock run is active still has
+    # to advance what the run considers its latest frame (spec C2), so a
+    # later `step`/`lock` can reference it by frame_id without the caller
+    # having to drive another `step`. No-op if no run is active or this
+    # frame doesn't fit the run (see staged_autolock_observe_frame).
+    frame = result.get("frame")
+    candidates = result.get("candidates")
+    if frame is not None and candidates is not None:
+        await asyncio.to_thread(
+            session.staged_autolock_observe_frame, frame, candidates
+        )
+    if include_trace:
+        result["trace"] = await _analysed_frame_trace(session, frame)
+    return result
+
+
+async def _analysed_frame_trace(session: DeviceSession, frame: dict | None) -> dict:
+    """The combined-error trace of exactly the frame a detection analysed; 409
+    if it is unknown or has already aged out of the per-frame buffer."""
+    frame_id = (frame or {}).get("frame_id")
+    if frame_id is None:
+        raise HTTPException(status_code=409, detail="Analysed frame has no frame_id.")
+    trace = await asyncio.to_thread(session.unlocked_trace_for_frame, int(frame_id))
+    if trace is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Trace of analysed frame {frame_id} is no longer cached.",
+        )
+    return {
+        "frame_id": int(frame_id),
+        "sweep_center": frame.get("sweep_center_v"),
+        "sweep_amplitude": frame.get("sweep_amplitude_v"),
+        "n_points": len(trace),
+        "combined_error": trace,
+    }
 
 
 def _auto_lock_event_details(result: dict[str, Any]) -> dict[str, Any]:
@@ -1141,7 +1277,11 @@ def _auto_lock_event_details(result: dict[str, Any]) -> dict[str, Any]:
         "target_voltage": result.get("target_voltage"),
         "target_index": result.get("target_index"),
         "score": result.get("score"),
+        "lock_acquisition_id": result.get("lock_acquisition_id"),
     }
+    handover_timing = result.get("handover_command_timing")
+    if isinstance(handover_timing, dict):
+        details["handover_command_timing"] = handover_timing
     refinement = result.get("refinement")
     if isinstance(refinement, dict):
         details.update({
@@ -1151,6 +1291,25 @@ def _auto_lock_event_details(result: dict[str, Any]) -> dict[str, Any]:
             "refinement_final_center_v": refinement.get("final_center_v"),
             "refinement_final_amplitude_v": refinement.get("final_amplitude_v"),
         })
+        stages = refinement.get("stages")
+        final_verification = next(
+            (stage for stage in reversed(stages or [])
+             if isinstance(stage, dict) and stage.get("kind") == "final_verify"),
+            None,
+        )
+        if isinstance(final_verification, dict):
+            keys = (
+                "acceptance_policy", "acceptance_passed",
+                "first_target_voltage_v", "second_target_voltage_v",
+                "signed_drift_v", "drift_rate_v_s", "observation_interval_s",
+                "capture_tolerance_v", "time_since_last_geometry_change_s",
+                "geometry_change_timestamp_source", "configured_handover_s",
+                "handover_duration_source",
+            )
+            details["final_verification"] = {
+                key: final_verification[key] for key in keys
+                if key in final_verification
+            }
     return details
 
 
@@ -1161,7 +1320,9 @@ def _auto_lock_event_details(result: dict[str, Any]) -> dict[str, Any]:
 def auto_lock_scan(key: str, payload: AutoLockScanSettings) -> dict:
     device = _get_device_or_404(key)
     session = _session_for_device(device)
-    settings_payload = session.update_auto_lock_scan_settings(payload.model_dump())
+    settings_payload = session.update_auto_lock_scan_settings(
+        payload.model_dump(exclude_unset=True)
+    )
     _persist_config_block(device, CONFIG_AUTO_LOCK_SCAN, settings_payload)
     _publish_config_update(device.key, CONFIG_AUTO_LOCK_SCAN, settings_payload)
     _emit_log(
@@ -1173,30 +1334,14 @@ def auto_lock_scan(key: str, payload: AutoLockScanSettings) -> dict:
     )
     try:
         result = session.auto_lock_from_scan(settings_payload)
-    except RuntimeError as exc:
-        report = getattr(exc, "report", None)
-        details: dict[str, Any] = {"error": str(exc)}
-        refinement = getattr(exc, "refinement", None)
-        if isinstance(refinement, dict):
-            details["refinement"] = refinement
-        if isinstance(report, dict):
-            _enqueue_auto_lock_row(session, key, success=False)
-        _emit_log(
-            level=logging.ERROR,
-            source="auto_lock_scan",
-            code="auto_lock_scan_failed",
-            message="Auto-lock from scan failed.",
-            device_key=key,
-            details=details,
-        )
-        if isinstance(refinement, dict):
-            raise HTTPException(
-                status_code=409,
-                detail={"message": str(exc), "refinement": refinement},
-            )
-        raise HTTPException(status_code=409, detail=str(exc))
-    except ValueError as exc:
-        details = {"error": str(exc)}
+    except (RuntimeError, ValueError) as exc:
+        # The session has already recorded the attempt (if it got past its
+        # prechecks); the API only reports it.
+        status_code = 409 if isinstance(exc, RuntimeError) else 422
+        details: dict[str, Any] = {
+            "error": str(exc),
+            "lock_acquisition_id": getattr(exc, "lock_acquisition_id", None),
+        }
         refinement = getattr(exc, "refinement", None)
         if isinstance(refinement, dict):
             details["refinement"] = refinement
@@ -1209,11 +1354,10 @@ def auto_lock_scan(key: str, payload: AutoLockScanSettings) -> dict:
             details=details,
         )
         if isinstance(refinement, dict):
-            raise HTTPException(
-                status_code=422,
-                detail={"message": str(exc), "refinement": refinement},
+            raise _lock_attempt_http_error(
+                status_code, {"message": str(exc), "refinement": refinement}, exc
             )
-        raise HTTPException(status_code=422, detail=str(exc))
+        raise _lock_attempt_http_error(status_code, str(exc), exc)
     _emit_log(
         level=logging.INFO,
         source="auto_lock_scan",
@@ -1222,68 +1366,7 @@ def auto_lock_scan(key: str, payload: AutoLockScanSettings) -> dict:
         device_key=key,
         details=_auto_lock_event_details(result),
     )
-    _enqueue_auto_lock_row(session, key, success=True)
     return result
-
-
-def _enqueue_auto_lock_row(
-    session: Any,
-    key: str,
-    *,
-    success: bool,
-) -> None:
-    """Record an auto-lock attempt in postgres, successful or not.
-
-    Aborted attempts are written too: they carry the largest measured offsets,
-    so leaving them out would keep the most informative rows out of the very
-    table you would characterise a laser's hysteresis from.
-    """
-    try:
-        device = device_store.get_device(key)
-        device_name = device.name if device is not None else key
-        row = session.build_manual_lock_row(
-            device_name=device_name,
-            device_key=key,
-            lock_source="auto_lock_scan",
-            success=success,
-        )
-        enqueued = lock_result_postgres.enqueue_lock_result(row)
-        if not enqueued:
-            details: dict[str, Any] = {"error": "enqueue_rejected"}
-            if hasattr(lock_result_postgres, "get_state"):
-                try:
-                    state = lock_result_postgres.get_state()
-                    status = state.get("status", {}) if isinstance(state, dict) else {}
-                    if isinstance(status, dict):
-                        details["last_error"] = status.get("last_error")
-                        details["active"] = status.get("active")
-                except Exception:
-                    logger.debug(
-                        "Failed reading postgres state after autolock enqueue rejection",
-                        exc_info=True,
-                    )
-            _emit_log(
-                level=logging.WARNING,
-                source="postgres",
-                code="auto_lock_scan_postgres_enqueue_rejected",
-                message="Auto-lock postgres enqueue rejected.",
-                device_key=key,
-                details=details,
-            )
-    except Exception as exc:  # noqa: BLE001 - best effort logging hook
-        logger.warning(
-            "Auto-lock postgres enqueue failed device=%s",
-            key,
-            exc_info=True,
-        )
-        _emit_log(
-            level=logging.WARNING,
-            source="postgres",
-            code="auto_lock_scan_postgres_enqueue_failed",
-            message="Auto-lock postgres enqueue failed.",
-            device_key=key,
-            details={"error": str(exc)},
-        )
 
 
 @app.post(
@@ -1353,6 +1436,181 @@ def calibrate_auto_lock_scan(key: str, payload: AutoLockCalibrateRequest) -> dic
     }
 
 
+def _staged_autolock_http_error(exc: StagedAutolockError) -> HTTPException:
+    detail: Any = str(exc)
+    if exc.details:
+        # e.g. a hysteresis-window refusal, with the window it applied.
+        detail = {"message": str(exc), **exc.details}
+    return HTTPException(status_code=exc.status_code, detail=detail)
+
+
+@app.post("/api/devices/{key}/control/staged_autolock/begin")
+async def staged_autolock_begin(
+    key: str, payload: StagedAutolockBeginRequest | None = None
+) -> dict:
+    """Start a staged, step-by-step, identity-aware auto-lock refinement.
+
+    409 if a staged run is already active on this device, the device is
+    locked, or a one-shot `auto_lock_scan` is in flight (see
+    `_ensure_no_staged_autolock_run`). Acquires a fresh frame the same way
+    `auto_lock_candidates?acquire=true` does before detecting on it. The
+    response carries a `hysteresis` block (`StagedAutolockHysteresis`) with
+    `delta_lower_v == 0.0`, so the device's model settings are visible.
+    """
+    device = _get_device_or_404(key)
+    session = _session_for_device(device)
+    body = payload or StagedAutolockBeginRequest()
+    # Refuse BEFORE triggering anything: `_trigger_and_acquire` restarts the
+    # sweep (lock OFF) regardless of current state, so an already-active run,
+    # a locked device, or a one-shot walk in flight must all be caught here,
+    # not after the sweep has already been kicked (fix #1 / #3).
+    try:
+        await asyncio.to_thread(session.staged_autolock_begin_precheck)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    traces, skipped = await _trigger_and_acquire([(key, session)], None)
+    if key not in traces:
+        raise HTTPException(
+            status_code=409, detail=skipped.get(key, "Failed to acquire trace")
+        )
+    settings_payload = (
+        body.settings.model_dump(exclude_unset=True)
+        if body.settings is not None else None
+    )
+    try:
+        result = await asyncio.to_thread(
+            session.staged_autolock_begin, settings_payload, body.ttl_s
+        )
+    except StagedAutolockError as exc:
+        raise _staged_autolock_http_error(exc)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    _emit_log(
+        level=logging.INFO,
+        source="staged_autolock",
+        code="staged_autolock_begin",
+        message="Staged auto-lock run started.",
+        device_key=key,
+        details={"token": result["token"], "candidate_count": len(result["candidates"])},
+    )
+    return result
+
+
+@app.post("/api/devices/{key}/control/staged_autolock/{token}/renew")
+async def staged_autolock_renew(
+    key: str, token: str, payload: StagedAutolockRenewRequest | None = None
+) -> dict:
+    session = _get_session(key)
+    ttl_s = (payload or StagedAutolockRenewRequest()).ttl_s
+    try:
+        return await asyncio.to_thread(session.staged_autolock_renew, token, ttl_s)
+    except StagedAutolockError as exc:
+        raise _staged_autolock_http_error(exc)
+
+
+@app.get("/api/devices/{key}/control/staged_autolock/")
+async def staged_autolock_state(key: str) -> dict:
+    session = _get_session(key)
+    return await asyncio.to_thread(session.staged_autolock_state)
+
+
+@app.post("/api/devices/{key}/control/staged_autolock/{token}/step")
+async def staged_autolock_step(
+    key: str, token: str, payload: StagedAutolockStepRequest
+) -> dict:
+    """Plan and apply one staged refinement step from the selected candidate.
+
+    The selection must be the feature the PREVIOUS step's geometry change is
+    predicted to have moved it to (422 otherwise, see the `hysteresis` block
+    -- `StagedAutolockHysteresis`). The response carries that block for THIS
+    step's own geometry change; the candidates on the new frame are annotated
+    `identity_ok: false` when outside the window (base tolerance: the
+    annotation cannot know the caller's extra).
+
+    `selected.extra_tolerance_v` (>= 0, default 0) widens the enforced window
+    to `tolerance_v + extra`, capped at 0.8 x the sideband spacing when one is
+    known (else at `hysteresis_max_extra_tolerance_v` of extra). The response's
+    `hysteresis.applied_window_v` / `selection_window` report what was applied;
+    a refusal's `detail` is `{"message", "hysteresis_window": {...}}`.
+    """
+    session = _get_session(key)
+    try:
+        return await asyncio.to_thread(
+            session.staged_autolock_step,
+            token,
+            payload.selected.frame_id,
+            payload.selected.target_index,
+            payload.selected.extra_tolerance_v,
+        )
+    except StagedAutolockError as exc:
+        raise _staged_autolock_http_error(exc)
+    except ValueError as exc:
+        # Defensive: `session.staged_autolock_step` converts every detection
+        # failure into a `StagedAutolockError(422)` itself (fix #4), but a
+        # raw `ValueError` reaching here must never surface as the generic
+        # 500 it used to.
+        raise HTTPException(status_code=422, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@app.post("/api/devices/{key}/control/staged_autolock/{token}/lock")
+async def staged_autolock_lock(
+    key: str, token: str, payload: StagedAutolockLockRequest
+) -> dict:
+    session = _get_session(key)
+    try:
+        result = await asyncio.to_thread(
+            session.staged_autolock_lock,
+            token,
+            payload.selected.frame_id,
+            payload.selected.target_index,
+            payload.selected.extra_tolerance_v,
+        )
+    except StagedAutolockError as exc:
+        _emit_log(
+            level=logging.ERROR,
+            source="staged_autolock",
+            code="staged_autolock_lock_failed",
+            message="Staged auto-lock verification/lock failed.",
+            device_key=key,
+            details={
+                "token": token,
+                "error": str(exc),
+                **(
+                    {"verification": exc.details["verification"]}
+                    if isinstance(exc.details, dict) and "verification" in exc.details
+                    else {}
+                ),
+                "lock_acquisition_id": getattr(exc, "lock_acquisition_id", None),
+            },
+        )
+        # The staged error's own detail (e.g. its verification report), with
+        # the attempt's lock_acquisition_id added.
+        staged_error = _staged_autolock_http_error(exc)
+        raise _lock_attempt_http_error(staged_error.status_code, staged_error.detail, exc)
+    except RuntimeError as exc:
+        raise _lock_attempt_http_error(409, str(exc), exc)
+    _emit_log(
+        level=logging.INFO,
+        source="staged_autolock",
+        code="staged_autolock_locked",
+        message="Staged auto-lock started.",
+        device_key=key,
+        details=_auto_lock_event_details(result),
+    )
+    return result
+
+
+@app.post("/api/devices/{key}/control/staged_autolock/{token}/abort")
+async def staged_autolock_abort(key: str, token: str) -> dict:
+    session = _get_session(key)
+    try:
+        return await asyncio.to_thread(session.staged_autolock_abort, token)
+    except StagedAutolockError as exc:
+        raise _staged_autolock_http_error(exc)
+
+
 @app.get(
     "/api/devices/{key}/auto-lock-scan-settings", response_model=AutoLockScanSettings
 )
@@ -1367,7 +1625,9 @@ def get_auto_lock_scan_settings(key: str) -> dict:
 def update_auto_lock_scan_settings(key: str, payload: AutoLockScanSettings) -> dict:
     device = _get_device_or_404(key)
     session = _session_for_device(device)
-    settings_payload = session.update_auto_lock_scan_settings(payload.model_dump())
+    settings_payload = session.update_auto_lock_scan_settings(
+        payload.model_dump(exclude_unset=True)
+    )
     _persist_config_block(device, CONFIG_AUTO_LOCK_SCAN, settings_payload)
     _publish_config_update(device.key, CONFIG_AUTO_LOCK_SCAN, settings_payload)
     return settings_payload
@@ -2006,6 +2266,186 @@ def test_postgres_manual_lock_state() -> dict:
     }
 
 
+def _choice(name: str, value: str | None, allowed: tuple[str, ...]) -> str | None:
+    if value is None or value in allowed:
+        return value
+    raise HTTPException(
+        status_code=422, detail=f"{name} must be one of {', '.join(allowed)}."
+    )
+
+
+def _includes(include: str | None) -> frozenset[str]:
+    groups = frozenset(item.strip() for item in (include or "").split(",") if item.strip())
+    unknown = groups - set(INCLUDE_GROUPS)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"include accepts {', '.join(sorted(INCLUDE_GROUPS))}; "
+            f"got {', '.join(sorted(unknown))}.",
+        )
+    return groups
+
+
+@app.get("/api/devices/{key}/lock-acquisitions")
+def list_lock_acquisitions(
+    key: str,
+    since: float | None = Query(None, description="Attempts at or after (Unix s)."),
+    until: float | None = Query(None, description="Attempts before (Unix s)."),
+    lock_source: str | None = None,
+    verification_status: str | None = None,
+    lock_command_status: str | None = None,
+    success: bool | None = None,
+    include: str | None = Query(
+        None, description="Comma-separated extras: traces, config, refinement, post_lock."
+    ),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    """Lock-acquisition history of one device, newest attempt first.
+
+    Read-only. Metadata only unless ``include`` asks for the traces, the Linien
+    configuration snapshot or the refinement history. Served from PostgreSQL
+    when reachable, otherwise from the gateway's local spool; ``source`` says
+    which. Records of a device that has since been removed stay queryable.
+    """
+    return {
+        "device_key": key,
+        **_list_lock_acquisitions(
+            key, since, until, lock_source, verification_status,
+            lock_command_status, success, include, limit, offset,
+        ),
+    }
+
+
+@app.get("/api/lock-acquisitions")
+def list_all_lock_acquisitions(
+    device_key: str | None = Query(None, description="Only this device."),
+    since: float | None = Query(None, description="Attempts at or after (Unix s)."),
+    until: float | None = Query(None, description="Attempts before (Unix s)."),
+    lock_source: str | None = None,
+    verification_status: str | None = None,
+    lock_command_status: str | None = None,
+    success: bool | None = None,
+    include: str | None = Query(
+        None, description="Comma-separated extras: traces, config, refinement, post_lock."
+    ),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+) -> dict:
+    """Lock-acquisition history of every device (or one), newest attempt first.
+
+    Same filters and response as the per-device list.
+    """
+    return {
+        "device_key": device_key,
+        **_list_lock_acquisitions(
+            device_key, since, until, lock_source, verification_status,
+            lock_command_status, success, include, limit, offset,
+        ),
+    }
+
+
+def _list_lock_acquisitions(
+    device_key: str | None,
+    since: float | None,
+    until: float | None,
+    lock_source: str | None,
+    verification_status: str | None,
+    lock_command_status: str | None,
+    success: bool | None,
+    include: str | None,
+    limit: int,
+    offset: int,
+) -> dict:
+    filters = RecordFilters(
+        since=since,
+        until=until,
+        lock_source=_choice("lock_source", lock_source, LOCK_SOURCES),
+        verification_status=_choice(
+            "verification_status", verification_status, VERIFICATION_STATUSES
+        ),
+        lock_command_status=_choice(
+            "lock_command_status", lock_command_status, LOCK_COMMAND_STATUSES
+        ),
+        success=success,
+    )
+    return lock_result_postgres.list_records(
+        device_key=device_key,
+        filters=filters,
+        include=_includes(include),
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/lock-acquisitions/{lock_acquisition_id}")
+def get_lock_acquisition(lock_acquisition_id: str) -> dict:
+    """One lock-acquisition record by its ID, with its Linien configuration
+    snapshot, traces and refinement history."""
+    try:
+        canonical = str(uuid.UUID(lock_acquisition_id))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Not a lock_acquisition_id (UUID).")
+    record = lock_result_postgres.get_record(canonical)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Lock acquisition not found.")
+    return record
+
+
+def _saved_settings_for(key: str, lock_acquisition_id: str) -> dict[str, Any]:
+    """The Linien parameter values saved in a record of this device."""
+    record = get_lock_acquisition(lock_acquisition_id)
+    if record.get("device_key") != key:
+        raise HTTPException(
+            status_code=409,
+            detail="This lock record belongs to another device.",
+        )
+    config = record.get("linien_config")
+    saved = config.get("parameters") if isinstance(config, dict) else None
+    if not isinstance(saved, dict) or not saved:
+        raise HTTPException(
+            status_code=422,
+            detail="This lock record has no saved Linien settings.",
+        )
+    return saved
+
+
+@app.get("/api/devices/{key}/lock-acquisitions/{lock_acquisition_id}/settings")
+def compare_lock_acquisition_settings(key: str, lock_acquisition_id: str) -> dict:
+    """The record's saved Linien settings next to the board's current values."""
+    saved = _saved_settings_for(key, lock_acquisition_id)
+    session = _get_session(key)
+    try:
+        comparison = session.compare_saved_settings(saved)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {"device_key": key, "lock_acquisition_id": lock_acquisition_id, **comparison}
+
+
+@app.post("/api/devices/{key}/lock-acquisitions/{lock_acquisition_id}/restore-settings")
+def restore_lock_acquisition_settings(
+    key: str, lock_acquisition_id: str, payload: RestoreSettingsRequest | None = None
+) -> dict:
+    """Write the record's saved settings back to the board.
+
+    Restorable parameters that differ only, in one register write. Refused
+    (409) while the device is locked, disconnected or in a staged run.
+    """
+    saved = _saved_settings_for(key, lock_acquisition_id)
+    session = _get_session(key)
+    try:
+        applied = session.restore_saved_settings(
+            saved, None if payload is None else payload.names
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return {
+        "device_key": key,
+        "lock_acquisition_id": lock_acquisition_id,
+        "applied": applied,
+    }
+
+
 @app.get("/api/logs/tail", response_model=LogTailResponse)
 def get_logs_tail(limit: int = 500) -> dict:
     safe_limit = max(1, min(int(limit), 5_000))
@@ -2243,8 +2683,7 @@ def main() -> None:
         host=get_api_host(),
         port=get_api_port(),
         reload=False,
-        # See run.py for the rationale; same flag for the no-reload
-        # production-style invocation.
+        # See run.py for the rationale behind both flags.
         ws_per_message_deflate=True,
     )
 
