@@ -127,7 +127,14 @@ export function DiagnosticsModal({
               Capture stuck threads
             </Button>
           ) : null}
-          {stuckCapture?.installed ? (
+          {stuckCapture?.installed && stuckCapture.last_run_ok === false ? (
+            // A failing script leaves no report either, so without this it
+            // would read as "nothing stuck".
+            <Badge color="orange" variant="light" title={stuckCapture.last_run_at ?? undefined}>
+              Stuck-thread capture failing ({stuckCapture.last_run_result ?? 'unknown'})
+            </Badge>
+          ) : null}
+          {stuckCapture?.installed && stuckCapture.last_run_ok !== false ? (
             <Badge color={stuckCapture.reports > 0 ? 'red' : 'green'} variant="light">
               {stuckCapture.reports > 0
                 ? `${stuckCapture.reports} stuck-thread report${stuckCapture.reports === 1 ? '' : 's'}`

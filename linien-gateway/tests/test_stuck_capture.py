@@ -265,20 +265,67 @@ def test_uninstall_keeps_the_reports():
 
 
 def test_the_section_reports_an_active_capture_and_its_reports():
-    output = "TIMER=active\nREPORTS=3\nLATEST=/var/log/linien-stuck/x.txt\n\nrest"
+    output = (
+        "TIMER=active\n"
+        "RUN_Result=success\n"
+        "RUN_ExecMainStatus=0\n"
+        "RUN_ExecMainExitTimestamp=Fri 2026-12-04 16:40:01 CST\n"
+        "REPORTS=3\n"
+        "LATEST=/var/log/linien-stuck/x.txt\n"
+        "\n"
+        "rest"
+    )
     assert sc.parse_section(output) == {
         "installed": True,
         "reports": 3,
         "latest": "/var/log/linien-stuck/x.txt",
+        "last_run_ok": True,
+        "last_run_at": "Fri 2026-12-04 16:40:01 CST",
+        "last_run_result": "success",
     }
+
+
+def test_a_failing_script_is_not_mistaken_for_nothing_stuck():
+    """Both leave no report; only systemd's view of the run tells them apart."""
+    output = (
+        "TIMER=active\n"
+        "RUN_Result=exit-code\n"
+        "RUN_ExecMainStatus=2\n"
+        "RUN_ExecMainExitTimestamp=Fri 2026-12-04 16:40:01 CST\n"
+        "== last run output\n"
+        "sh: 12: Syntax error\n"
+        "REPORTS=0\n"
+    )
+    summary = sc.parse_section(output)
+    assert summary["last_run_ok"] is False
+    assert summary["last_run_result"] == "exit-code"
+    assert summary["reports"] == 0
+
+
+def test_a_service_that_has_not_run_yet_is_unknown():
+    output = (
+        "TIMER=active\n"
+        "RUN_Result=success\n"
+        "RUN_ExecMainStatus=0\n"
+        "RUN_ExecMainExitTimestamp=\n"
+        "REPORTS=0\n"
+    )
+    assert sc.parse_section(output)["last_run_ok"] is None
 
 
 def test_a_board_without_the_capture_reads_as_not_installed():
-    assert sc.parse_section("TIMER=\nREPORTS=0\n") == {
-        "installed": False,
-        "reports": 0,
-        "latest": None,
-    }
+    summary = sc.parse_section("TIMER=\nREPORTS=0\n")
+    assert summary["installed"] is False
+    assert summary["reports"] == 0
+    assert summary["last_run_ok"] is None
+
+
+def test_report_lines_cannot_pass_for_the_markers():
+    """Markers come first; later lines with the same prefix are ignored."""
+    output = "TIMER=active\nREPORTS=1\nLATEST=/a.txt\nREPORTS=999\nLATEST=/b.txt\n"
+    summary = sc.parse_section(output)
+    assert summary["reports"] == 1
+    assert summary["latest"] == "/a.txt"
 
 
 def test_an_unread_section_is_unknown_not_absent():
@@ -300,7 +347,8 @@ def test_the_bundle_carries_the_capture_summary():
 
     bundle = bd.collect_diagnostics(device(), connection_factory=lambda *a, **k: Conn())
 
-    assert bundle["stuck_capture"] == {"installed": True, "reports": 2, "latest": None}
+    assert bundle["stuck_capture"]["installed"] is True
+    assert bundle["stuck_capture"]["reports"] == 2
 
 
 @needs_sh

@@ -177,8 +177,17 @@ def uninstall(
 # then the newest report: the thread list in full, and only the end of the
 # kernel log after it. The bundle keeps the tail of an over-long section, and
 # without the split a long kernel log would push the thread list out.
+#
+# The RUN_ lines are the service's last run as systemd saw it, so a script that
+# fails on a board reads as a failure rather than as "nothing stuck" -- both
+# leave no report. A failed run also prints the end of its journal.
 SECTION_COMMAND = (
     f"echo TIMER=$(systemctl is-active {UNIT_NAME}.timer 2>/dev/null); "
+    f"systemctl show {UNIT_NAME}.service -p Result -p ExecMainStatus "
+    "-p ExecMainExitTimestamp 2>/dev/null | sed 's/^/RUN_/'; "
+    f"if [ \"$(systemctl show {UNIT_NAME}.service -p Result --value 2>/dev/null)\" "
+    '!= success ]; then echo "== last run output"; '
+    f"journalctl -u {UNIT_NAME}.service -n 15 --no-pager --output=cat 2>/dev/null; fi; "
     f"D={REPORT_DIR}; "
     'N=$(ls -1 $D/*.txt 2>/dev/null | wc -l); echo "REPORTS=$N"; '
     'L=$(ls -1t $D/*.txt 2>/dev/null | head -n 1); '
@@ -190,21 +199,44 @@ SECTION_COMMAND = (
 
 
 def parse_section(output: str) -> dict[str, Any] | None:
-    """{installed, reports, latest} from the section output, or None if absent."""
-    timer: str | None = None
-    reports: int | None = None
-    latest: str | None = None
+    """The capture's state from the section output, or None if the section is absent.
+
+    `last_run_ok` is None when the service has not finished a run yet (systemd
+    leaves the exit timestamp empty), True when its last run succeeded, False
+    otherwise. `last_run_at` is systemd's own timestamp text.
+    """
+    markers: dict[str, str] = {}
     for line in (output or "").splitlines():
         line = line.strip()
-        if line.startswith("TIMER="):
-            timer = line[len("TIMER=") :].strip()
-        elif line.startswith("REPORTS=") and reports is None:
-            try:
-                reports = int(line[len("REPORTS=") :].strip())
-            except ValueError:
-                reports = None
-        elif line.startswith("LATEST=") and latest is None:
-            latest = line[len("LATEST=") :].strip() or None
-    if timer is None:
+        for key in (
+            "TIMER",
+            "REPORTS",
+            "LATEST",
+            "RUN_Result",
+            "RUN_ExecMainStatus",
+            "RUN_ExecMainExitTimestamp",
+        ):
+            prefix = key + "="
+            if line.startswith(prefix) and key not in markers:
+                markers[key] = line[len(prefix) :].strip()
+    if "TIMER" not in markers:
         return None
-    return {"installed": timer == "active", "reports": reports or 0, "latest": latest}
+    try:
+        reports = int(markers.get("REPORTS", "0"))
+    except ValueError:
+        reports = 0
+    last_run_at = markers.get("RUN_ExecMainExitTimestamp") or None
+    last_run_ok: bool | None = None
+    if last_run_at and "RUN_Result" in markers:
+        last_run_ok = (
+            markers["RUN_Result"] == "success"
+            and markers.get("RUN_ExecMainStatus", "0") == "0"
+        )
+    return {
+        "installed": markers["TIMER"] == "active",
+        "reports": reports,
+        "latest": markers.get("LATEST") or None,
+        "last_run_ok": last_run_ok,
+        "last_run_at": last_run_at,
+        "last_run_result": markers.get("RUN_Result") or None,
+    }

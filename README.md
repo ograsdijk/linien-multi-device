@@ -390,8 +390,12 @@ in state `D` on two runs in a row is reported once: its name, process, parent,
 lock -- which is what makes `ps` hang on such a board.
 
 The diagnostics bundle reads the reports back in its `stuck_tasks` section, and
-`stuck_capture` in the bundle says whether the timer is running and how many
-reports there are. `POST /api/diagnostics/stuck-capture/install` does a set of
+`stuck_capture` in the bundle says whether the timer is running, how many
+reports there are, and how the script's last run ended according to systemd
+(`last_run_ok`, `last_run_at`). That last part matters: a script failing on a
+board leaves no report either, which would otherwise read as "nothing stuck".
+A failed run's journal output is printed in the section, and the modal shows a
+"capture failing" badge. `POST /api/diagnostics/stuck-capture/install` does a set of
 boards at once; `.../stuck-capture/uninstall` removes the timer, unit and script
 and keeps the reports. The modal offers **Capture stuck threads** when a
 collected bundle shows the timer is not running.
