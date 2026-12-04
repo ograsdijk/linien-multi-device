@@ -1,8 +1,10 @@
 {
  "candidates": [
   {
+   "carrier_width_samples": 12.12942889,
    "crossing_index": 331.9585623,
-   "discriminator_slope_v_per_mhz": 0.1267913205,
+   "discriminator_slope_method": "dispersion_fit",
+   "discriminator_slope_v_per_mhz": 0.1530101918,
    "feature_amplitude": 0.5580059228,
    "hz_per_v": 160313725.5,
    "left_excursion": 0.2521037385,
@@ -19,8 +21,10 @@
    "target_voltage": 0.299250733
   },
   {
+   "carrier_width_samples": 12.61344623,
    "crossing_index": 376.1071883,
-   "discriminator_slope_v_per_mhz": 0.071422451,
+   "discriminator_slope_method": "dispersion_fit",
+   "discriminator_slope_v_per_mhz": 0.08595751742,
    "feature_amplitude": 0.3474075707,
    "hz_per_v": 173957446.8,
    "left_excursion": 0.1934207469,
