@@ -370,6 +370,36 @@ image can fix that.
 The modal offers the action only when a collected bundle shows the board has no
 persistent journal, and stops offering it once it does.
 
+### Capture stuck threads
+
+A persistent journal is not enough for the hangs seen in the field. Boards
+freeze and are reset by the watchdog with nothing in the journal, and the
+telemetry shows the load average climbing in whole steps for days beforehand
+while the CPU stays flat: threads stuck in the kernel (state `D`) that never
+come back.
+
+`POST /api/devices/{key}/diagnostics/stuck-capture/install` installs
+`app/assets/linien-stuck-capture.sh` as `/usr/local/sbin/linien-stuck-capture`
+with a systemd service and a timer that runs it once a minute. A thread that is
+in state `D` on two runs in a row is reported once: its name, process, parent,
+`wchan` and `/proc/<tid>/stack`, plus the kernel's own dump of blocked tasks
+(`echo w > /proc/sysrq-trigger`, which only prints). Each report is a file in
+`/var/log/linien-stuck/`, `sync`ed at once so it survives the reset; the newest
+200 are kept. The script reads only `stat`, `comm`, `wchan` and `stack`, never
+`cmdline`, `environ` or `maps`, because those take the stuck process's memory
+lock -- which is what makes `ps` hang on such a board.
+
+The diagnostics bundle reads the reports back in its `stuck_tasks` section, and
+`stuck_capture` in the bundle says whether the timer is running, how many
+reports there are, and how the script's last run ended according to systemd
+(`last_run_ok`, `last_run_at`). That last part matters: a script failing on a
+board leaves no report either, which would otherwise read as "nothing stuck".
+A failed run's journal output is printed in the section, and the modal shows a
+"capture failing" badge. `POST /api/diagnostics/stuck-capture/install` does a set of
+boards at once; `.../stuck-capture/uninstall` removes the timer, unit and script
+and keeps the reports. The modal offers **Capture stuck threads** when a
+collected bundle shows the timer is not running.
+
 ## Multi-device operations
 
 - **Overview grid** — compact per-device cards with locked control/monitor history plots

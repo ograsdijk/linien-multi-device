@@ -37,7 +37,7 @@ from .device_config_store import (
     CONFIG_LOCK_INDICATOR,
     DeviceConfigStore,
 )
-from . import board_diagnostics
+from . import board_diagnostics, stuck_capture
 from .board_event_store import (
     DEFAULT_MAX_PER_DEVICE as BOARD_EVENT_LIMIT,
     KIND_DIAGNOSIS,
@@ -45,6 +45,8 @@ from .board_event_store import (
     KIND_PERSISTENT_LOG_ENABLED,
     KIND_RESET_CAUSE_CLEARED,
     KIND_REBOOT_REQUESTED,
+    KIND_STUCK_CAPTURE_INSTALLED,
+    KIND_STUCK_CAPTURE_REMOVED,
     KIND_TELEMETRY_OFFLINE,
     KIND_TELEMETRY_RECOVERED,
     BoardEventStore,
@@ -2258,6 +2260,97 @@ async def enable_persistent_log_many(payload: DeviceKeysIn) -> dict:
     for device_key in missing:
         failed[device_key] = "Device not found"
     return {"enabled": enabled, "failed": failed}
+
+
+_STUCK_CAPTURE_INSTALLED_DETAIL = (
+    "Stuck-thread capture installed; threads stuck in the kernel are now "
+    "recorded in " + stuck_capture.REPORT_DIR + "."
+)
+
+
+@app.post("/api/devices/{key}/diagnostics/stuck-capture/install")
+async def install_stuck_capture(key: str) -> dict:
+    """Install the once-a-minute stuck-thread capture on this board.
+
+    A script, a systemd unit and a timer; see stuck_capture.py. The reports
+    come back in the diagnostics bundle's `stuck_tasks` section.
+    """
+    device = _get_device_or_404(key)
+    try:
+        result = await _run_diagnostics_ssh(stuck_capture.install, device)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    board_event_store.record(
+        key, KIND_STUCK_CAPTURE_INSTALLED, detail=_STUCK_CAPTURE_INSTALLED_DETAIL
+    )
+    _emit_log(
+        logging.INFO,
+        "board_diagnostics",
+        "stuck_capture_installed",
+        "Stuck-thread capture installed on the Red Pitaya.",
+        key,
+    )
+    return result
+
+
+@app.post("/api/devices/{key}/diagnostics/stuck-capture/uninstall")
+async def uninstall_stuck_capture(key: str) -> dict:
+    """Remove the capture's timer, unit and script. Reports already written stay."""
+    device = _get_device_or_404(key)
+    try:
+        result = await _run_diagnostics_ssh(stuck_capture.uninstall, device)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    board_event_store.record(
+        key,
+        KIND_STUCK_CAPTURE_REMOVED,
+        detail="Stuck-thread capture removed; earlier reports were kept.",
+    )
+    _emit_log(
+        logging.INFO,
+        "board_diagnostics",
+        "stuck_capture_removed",
+        "Stuck-thread capture removed from the Red Pitaya.",
+        key,
+    )
+    return result
+
+
+@app.post("/api/diagnostics/stuck-capture/install")
+async def install_stuck_capture_many(payload: DeviceKeysIn) -> dict:
+    """Install the capture on several boards at once, per device but concurrent."""
+    devices = []
+    missing: list[str] = []
+    for device_key in payload.device_keys:
+        device = device_store.get_device(device_key)
+        if device is None:
+            missing.append(device_key)
+        else:
+            devices.append(device)
+
+    async def _install(device) -> tuple[str, dict]:
+        try:
+            result = await _run_diagnostics_ssh(stuck_capture.install, device)
+        except Exception as exc:  # noqa: BLE001 - per-device, not a batch failure
+            return device.key, {"ok": False, "error": str(exc)}
+        return device.key, result
+
+    results = await asyncio.gather(*(_install(device) for device in devices))
+    installed: list[str] = []
+    failed: dict[str, str] = {}
+    for device_key, result in results:
+        if result.get("ok"):
+            installed.append(device_key)
+            board_event_store.record(
+                device_key,
+                KIND_STUCK_CAPTURE_INSTALLED,
+                detail=_STUCK_CAPTURE_INSTALLED_DETAIL,
+            )
+        else:
+            failed[device_key] = result.get("error", "")
+    for device_key in missing:
+        failed[device_key] = "Device not found"
+    return {"installed": installed, "failed": failed}
 
 
 @app.get("/api/postgres/manual-lock", response_model=PostgresManualLockState)

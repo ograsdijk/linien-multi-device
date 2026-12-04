@@ -316,6 +316,13 @@ export const api = {
       `/devices/${key}/diagnostics/enable-persistent-log`,
       { method: 'POST' }
     ),
+  // Installs a script and a systemd timer that record threads stuck in the
+  // kernel; the reports come back in the diagnostics bundle.
+  installStuckCapture: (key: string) =>
+    request<{ ok: boolean; installed: boolean; report_dir: string }>(
+      `/devices/${key}/diagnostics/stuck-capture/install`,
+      { method: 'POST' }
+    ),
   listLockAcquisitions: (query: string) =>
     request<LockAcquisitionList>(`/lock-acquisitions?${query}`),
   getLockAcquisition: (id: string) =>
