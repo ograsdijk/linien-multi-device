@@ -26,6 +26,9 @@ export type LockAcquisitionSummary = {
   lock_command_status: LockCommandStatus | null;
   failure_stage: string | null;
   failure_reason: string | null;
+  // Short code for why it failed (gateway lock_failure.FAILURE_KINDS); absent
+  // from records written before schema version 3.
+  failure_kind?: string | null;
   verification_status: VerificationStatus | null;
   verification_reason: string | null;
   verification_completed_at: Timestamp;
@@ -322,7 +325,9 @@ export const describeAttempt = (record: LockAcquisitionSummary): string => {
   } else {
     parts.push(
       record.failure_stage
-        ? `Stopped at ${record.failure_stage.replace(/_/g, ' ')} before a lock command was sent.`
+        ? `Stopped at ${record.failure_stage.replace(/_/g, ' ')}${
+            record.failure_kind ? ` (${record.failure_kind.replace(/_/g, ' ')})` : ''
+          } before a lock command was sent.`
         : 'No lock command was sent.',
     );
   }
