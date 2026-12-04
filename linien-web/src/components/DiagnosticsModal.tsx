@@ -51,10 +51,12 @@ export function DiagnosticsModal({
     bundle,
     collecting,
     enabling,
+    installingCapture,
     clearing,
     error,
     collect,
     enablePersistentLog,
+    installStuckCapture,
     clearResetCause,
   } = useDiagnosticsController({ deviceKey: device?.key ?? null, appendUiErrorLog });
 
@@ -63,6 +65,9 @@ export function DiagnosticsModal({
   // Only offer the action once we know it is needed. Offering it on `null`
   // would mean nagging about a board whose state we could not read.
   const offerPersistentLog = bundle?.persistent_journal === false;
+  // Same rule: offered only when the bundle says it is not running.
+  const stuckCapture = bundle?.stuck_capture ?? null;
+  const offerStuckCapture = stuckCapture?.installed === false;
 
   return (
     <Modal
@@ -109,6 +114,24 @@ export function DiagnosticsModal({
           {bundle?.persistent_journal === true ? (
             <Badge color="green" variant="light">
               Logs survive a reboot
+            </Badge>
+          ) : null}
+          {offerStuckCapture ? (
+            <Button
+              size="xs"
+              color="orange"
+              variant="light"
+              loading={installingCapture}
+              onClick={() => void installStuckCapture()}
+            >
+              Capture stuck threads
+            </Button>
+          ) : null}
+          {stuckCapture?.installed ? (
+            <Badge color={stuckCapture.reports > 0 ? 'red' : 'green'} variant="light">
+              {stuckCapture.reports > 0
+                ? `${stuckCapture.reports} stuck-thread report${stuckCapture.reports === 1 ? '' : 's'}`
+                : 'Watching for stuck threads'}
             </Badge>
           ) : null}
           {reboots > 0 ? (

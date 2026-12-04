@@ -32,6 +32,7 @@ export const useDiagnosticsController = ({
   const [bundle, setBundle] = useState<DiagnosticsBundle | null>(null);
   const [collecting, setCollecting] = useState(false);
   const [enabling, setEnabling] = useState(false);
+  const [installingCapture, setInstallingCapture] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Which board the visible state belongs to. A collect is a dozen SSH
@@ -75,6 +76,7 @@ export const useDiagnosticsController = ({
     setEvents([]);
     setCollecting(false);
     setEnabling(false);
+    setInstallingCapture(false);
     setClearing(false);
     if (deviceKey) void loadEvents();
   }, [deviceKey, loadEvents]);
@@ -168,16 +170,38 @@ export const useDiagnosticsController = ({
     }
   }, [appendUiErrorLog, collect, deviceKey, loadEvents]);
 
+  const installStuckCapture = useCallback(async () => {
+    if (!deviceKey) return;
+    setInstallingCapture(true);
+    setError(null);
+    try {
+      await api.installStuckCapture(deviceKey);
+      if (currentKeyRef.current !== deviceKey) return;
+      // Same as enabling persistent logs: re-collect so the button goes away,
+      // and reload the timeline, which now records the install.
+      await Promise.all([collect(), loadEvents()]);
+    } catch (err) {
+      const message = toErrorMessage(err, 'Could not install the stuck-thread capture.');
+      appendUiErrorLog('board_diagnostics', 'stuck_capture_failed', message, deviceKey);
+      if (currentKeyRef.current !== deviceKey) return;
+      setError(message);
+    } finally {
+      if (currentKeyRef.current === deviceKey) setInstallingCapture(false);
+    }
+  }, [appendUiErrorLog, collect, deviceKey, loadEvents]);
+
   return {
     events,
     eventsLoading,
     bundle,
     collecting,
     enabling,
+    installingCapture,
     clearing,
     error,
     collect,
     enablePersistentLog,
+    installStuckCapture,
     clearResetCause,
     reloadEvents: loadEvents,
   };

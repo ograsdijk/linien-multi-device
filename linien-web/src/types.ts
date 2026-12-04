@@ -51,7 +51,9 @@ export type BoardEventKind =
   | 'telemetry_offline'
   | 'telemetry_recovered'
   | 'persistent_log_enabled'
-  | 'reset_cause_cleared';
+  | 'reset_cause_cleared'
+  | 'stuck_capture_installed'
+  | 'stuck_capture_removed';
 
 export type BoardEvent = {
   ts: number;
@@ -96,6 +98,16 @@ export type DiagnosticsBundle = {
     software_reboot: boolean;
     power_on: boolean;
     description: string;
+  } | null;
+  /**
+   * The once-a-minute capture of threads stuck in the kernel. `installed` is
+   * whether its timer is running; `reports` counts the reports on the board,
+   * the newest of which is in the `stuck_tasks` section. Null when unread.
+   */
+  stuck_capture?: {
+    installed: boolean;
+    reports: number;
+    latest: string | null;
   } | null;
 };
 

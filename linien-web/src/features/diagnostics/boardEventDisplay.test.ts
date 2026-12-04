@@ -12,6 +12,7 @@ describe('resolveBoardEventDisplay', () => {
     ['telemetry_recovered', 'Telemetry back', 'green'],
     ['persistent_log_enabled', 'Persistent logs on', 'green'],
     ['reboot_requested', 'Rebooted (requested)', 'dimmed'],
+    ['stuck_capture_installed', 'Stuck-thread capture on', 'green'],
   ])('%s reads as "%s"', (kind, label, tone) => {
     const display = resolveBoardEventDisplay(event(kind));
     expect(display.label).toBe(label);

@@ -13,6 +13,8 @@ const BY_KIND: Record<BoardEventKind, EventDisplay> = {
   telemetry_recovered: { label: 'Telemetry back', tone: 'green' },
   persistent_log_enabled: { label: 'Persistent logs on', tone: 'green' },
   reset_cause_cleared: { label: 'Reset causes cleared', tone: 'dimmed' },
+  stuck_capture_installed: { label: 'Stuck-thread capture on', tone: 'green' },
+  stuck_capture_removed: { label: 'Stuck-thread capture off', tone: 'dimmed' },
 };
 
 export const resolveBoardEventDisplay = (event: BoardEvent): EventDisplay =>
