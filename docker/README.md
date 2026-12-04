@@ -67,8 +67,9 @@ It is generated from the gateway's schema definition (do not edit it by hand) an
 creates the `linien` schema with `linien.pdh_lock_results` (one row per lock-acquisition
 attempt) and `linien.pdh_lock_schema` (its schema version). Docker runs init scripts
 only on an empty data volume. On an existing volume the gateway creates the same schema
-itself on first use, upgrades a version-1 table in place (adding the post-lock
-columns), and refuses to write to a table of any other version. See
+itself on first use, upgrades an older table in place (version 1 → 2 adds the post-lock
+columns, 2 → 3 adds `failure_kind`), creates the `linien.pdh_lock_results_flat` view,
+and refuses to write to a table of any other version. See
 [Lock-acquisition records](../README.md#lock-acquisition-records-optional-postgresql).
 
 The gateway's default Postgres password matches this container (`adminpassword`). The

@@ -57,6 +57,7 @@ class FakeDatabase:
         self.rows: dict[str, dict[str, Any]] = {}
         self.upserts = 0
         self.statements: list[str] = []
+        self.views: set[str] = set()
         # Called before each upsert; may raise to simulate a failure.
         self.on_upsert: Callable[[dict[str, Any]], None] | None = None
         self.lock = threading.Lock()
@@ -122,6 +123,23 @@ class _FakeCursor:
                 db.columns.add(text.split(" ADD COLUMN ", 1)[1].split()[0])
             elif text.startswith("UPDATE") and ".pdh_lock_schema" in text:
                 db.version = int(params[0])
+            elif text.startswith("CREATE OR REPLACE VIEW"):
+                db.views.add(text.split()[4])
+            elif text.startswith("SELECT lock_acquisition_id::text, failure_stage"):
+                self.result = [
+                    (
+                        key,
+                        row.get("failure_stage"),
+                        row.get("failure_reason"),
+                        (row.get("refinement") or {}).get("failure_kind"),
+                        row.get("lock_command_status"),
+                    )
+                    for key, row in db.rows.items()
+                    if row.get("failure_reason") is not None
+                    or row.get("lock_command_status") == "rejected"
+                ]
+            elif text.startswith("UPDATE") and "SET failure_kind" in text:
+                db.rows[params[1]]["failure_kind"] = params[0]
             elif text.startswith("INSERT INTO") and ".pdh_lock_results" in text:
                 assert "ON CONFLICT (lock_acquisition_id) DO UPDATE" in text
                 if db.on_upsert is not None:
@@ -239,7 +257,10 @@ def test_the_schema_name_is_configurable(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "setup, message",
     [
-        (lambda db: setattr(db, "version", 3), "schema version 3"),
+        (
+            lambda db: setattr(db, "version", SCHEMA_VERSION + 1),
+            f"schema version {SCHEMA_VERSION + 1}",
+        ),
         (lambda db: (setattr(db, "table_exists", True), db.columns.update({"id"})), "no schema version"),
         (
             lambda db: (
@@ -576,6 +597,113 @@ def test_an_exact_version_1_table_is_upgraded_in_place(tmp_path, monkeypatch):
     assert alters == [
         'ALTER TABLE linien.pdh_lock_results ADD COLUMN post_lock_control_v DOUBLE PRECISION',
         'ALTER TABLE linien.pdh_lock_results ADD COLUMN post_lock JSONB',
+        'ALTER TABLE linien.pdh_lock_results ADD COLUMN failure_kind TEXT',
     ]
     assert not any(s.startswith('DROP') for s in db.statements)
     assert service.get_state()['status']['schema_ok'] is True
+
+
+def test_a_version_2_table_gains_failure_kind_for_its_old_failures(tmp_path, monkeypatch):
+    """The lab table at schema 2: add failure_kind and classify the failures
+    already recorded, from their stored message."""
+    db = FakeDatabase()
+    db.version = 2
+    db.table_exists = True
+    db.columns = set(columns_of_version(2))
+    failed = _row(
+        failure_stage="refinement",
+        failure_reason=(
+            "Trajectory-aware auto-lock refinement failed: No valid crossing passed "
+            "the configured thresholds. (scan geometry restored)."
+        ),
+        refinement={"failure_kind": "position"},
+        lock_command_status="not_sent",
+    )
+    moved = _row(
+        failure_stage="refinement",
+        failure_reason="Trajectory-aware auto-lock refinement failed: The two final "
+        "detections were 552.606 mV apart, past the 9.277 mV neighbour bound",
+        refinement={"failure_kind": "identity"},
+        lock_command_status="not_sent",
+    )
+    fine = _row()
+    for row in (failed, moved, fine):
+        db.rows[row["lock_acquisition_id"]] = dict(row)
+    service = _service(tmp_path, db, monkeypatch)
+
+    ok, detail = service.test_connection()
+
+    assert ok, detail
+    assert db.version == SCHEMA_VERSION
+    assert db.columns == set(EXPECTED_COLUMNS)
+    assert db.rows[failed["lock_acquisition_id"]]["failure_kind"] == "no_crossing"
+    assert db.rows[moved["lock_acquisition_id"]]["failure_kind"] == "identity_changed"
+    assert "failure_kind" not in db.rows[fine["lock_acquisition_id"]]
+
+
+def test_the_flat_view_is_created_on_every_schema_check(tmp_path, monkeypatch):
+    db = FakeDatabase()
+    db.version = SCHEMA_VERSION
+    db.table_exists = True
+    db.columns = set(EXPECTED_COLUMNS)
+    service = _service(tmp_path, db, monkeypatch)
+
+    ok, detail = service.test_connection()
+
+    assert ok, detail
+    assert db.views == {"linien.pdh_lock_results_flat"}
+
+
+def test_the_flat_view_only_reads_columns_that_exist():
+    """A view column naming a table column that does not exist would fail the
+    CREATE VIEW, and with it the schema check and every write."""
+    import re
+
+    from app.manual_lock_postgres import FLAT_VIEW_COLUMNS
+
+    names = [name for name, _sql in FLAT_VIEW_COLUMNS]
+    assert len(names) == len(set(names))
+    for _name, sql in FLAT_VIEW_COLUMNS:
+        for word in re.findall(r"([a-z_][a-z0-9_]*)", re.sub(r"'[^']*'", "", sql)):
+            if word in EXPECTED_COLUMNS:
+                continue
+            assert word in {
+                "case", "when", "then", "end", "jsonb_typeof", "double", "precision",
+                "round", "numeric", "integer", "boolean", "coalesce", "and", "false",
+                "jsonb_array_length",
+            }, (word, sql)
+
+
+def test_a_record_without_a_stored_x_axis_reads_back_with_it():
+    """Record version 2 does not store a reconstructed trace_x; the read API
+    returns the same axis the old records stored."""
+    from app.manual_lock_postgres import normalize_record
+    from app.manual_lock_record import _build_trace_x
+
+    stored_x, _units, source = _build_trace_x(5, 0.1, 0.5)
+    row = {
+        "lock_acquisition_id": "a",
+        "trace_x": None,
+        "trace_y": [0.0] * 5,
+        "trace_x_source": source,
+        "sweep_center_v": 0.1,
+        "sweep_amplitude_v": 0.5,
+    }
+    record = normalize_record(row, include=frozenset({"traces"}), source="postgres")
+    assert record["trace_x"] == pytest.approx(stored_x)
+    assert record["trace_x"][0] == pytest.approx(-0.4)
+    # An old record keeps the axis it stored.
+    old = normalize_record(
+        {**row, "trace_x": [9.0] * 5}, include=frozenset({"traces"}), source="postgres"
+    )
+    assert old["trace_x"] == [9.0] * 5
+    # Without the traces group there is no axis either.
+    bare = normalize_record(row, include=frozenset(), source="postgres")
+    assert "trace_x" not in bare
+
+
+def test_a_paused_sweep_reads_back_with_its_sample_index_axis():
+    from app.manual_lock_record import rebuild_trace_x
+
+    record = {"trace_x_source": "sample_index", "trace_y": [1.0, 2.0, 3.0]}
+    assert rebuild_trace_x(record) == [0.0, 1.0, 2.0]

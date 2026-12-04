@@ -24,7 +24,7 @@ import app.session as session_module
 from app.auto_lock_scan import AutoLockScanResult
 from app.lock_acquisition import LockAcquisition
 from app.manual_lock_postgres import prepare_row
-from app.manual_lock_record import ADC_SCALE, build_acquisition_row
+from app.manual_lock_record import ADC_SCALE, build_acquisition_row, rebuild_trace_x
 from app.plot_processing import PlotState, build_plot_frame
 from app.session import DeviceSession
 
@@ -201,8 +201,10 @@ def test_manual_lock_records_the_sweep_copied_before_the_lock_command():
     # The geometry of that sweep, and an x axis built from it.
     assert row["sweep_center_v"] == pytest.approx(0.1)
     assert row["sweep_amplitude_v"] == pytest.approx(0.5)
-    assert row["trace_x"][0] == pytest.approx(0.1 - 0.5)
-    assert row["trace_x"][-1] == pytest.approx(0.1 + 0.5)
+    # Not stored (record version 2): the read API rebuilds it.
+    assert row["trace_x"] is None
+    assert rebuild_trace_x(row)[0] == pytest.approx(0.1 - 0.5)
+    assert rebuild_trace_x(row)[-1] == pytest.approx(0.1 + 0.5)
     assert row["lock_command_status"] == "accepted"
     assert row["success"] is True
     assert row["lock_command_at"] >= row["attempt_started_at"]
@@ -404,8 +406,9 @@ def test_auto_lock_after_refinement_records_the_refined_trace_with_its_own_geome
     assert session.parameters.sweep_center.value == pytest.approx(TARGET_V)
     assert row["sweep_center_v"] == pytest.approx(NARROW[0])
     assert row["sweep_amplitude_v"] == pytest.approx(NARROW[1])
-    assert row["trace_x"][0] == pytest.approx(NARROW[0] - NARROW[1])
-    assert row["trace_x"][-1] == pytest.approx(NARROW[0] + NARROW[1])
+    assert row["trace_x"] is None
+    assert rebuild_trace_x(row)[0] == pytest.approx(NARROW[0] - NARROW[1])
+    assert rebuild_trace_x(row)[-1] == pytest.approx(NARROW[0] + NARROW[1])
     assert row["refinement"]["final_amplitude_v"] == pytest.approx(NARROW[1])
     assert row["lock_command_status"] == "accepted"
     # Characterized from the detection it locked on, not a re-detection, and

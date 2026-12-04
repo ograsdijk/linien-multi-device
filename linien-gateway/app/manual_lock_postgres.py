@@ -31,8 +31,9 @@ from typing import Any
 
 from linien_common.config import USER_DATA_PATH
 
+from .lock_failure import classify_failure
 from .lock_spool import DEFAULT_MAX_AGE_S, DEFAULT_MAX_RECORDS, LockRecordSpool
-from .manual_lock_record import _json_safe
+from .manual_lock_record import _json_safe, rebuild_trace_x
 
 try:
     import psycopg  # type: ignore
@@ -51,7 +52,7 @@ logger = logging.getLogger(__name__)
 PostgresEventCallback = Callable[[int, str, str, str, dict[str, Any]], None]
 
 DEFAULT_SCHEMA = "linien"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 TABLE_NAME = "pdh_lock_results"
 VERSION_TABLE_NAME = "pdh_lock_schema"
 _IDENTIFIER = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
@@ -139,12 +140,17 @@ TABLE_COLUMNS: tuple[tuple[str, str], ...] = (
     # traces) in post_lock.
     ("post_lock_control_v", "DOUBLE PRECISION"),
     ("post_lock", "JSONB"),
+    # Schema version 3: a short stable code for why the attempt failed
+    # (lock_failure.FAILURE_KINDS); failure_reason keeps the full message.
+    # No CHECK: a new kind must not need a schema change.
+    ("failure_kind", "TEXT"),
 )
 # Additive upgrades from an older schema version to the next: run only on a
 # table whose columns are exactly that older version's, in one transaction
 # with the version bump. Anything else is still refused, never altered.
 SCHEMA_UPGRADES: dict[int, tuple[str, ...]] = {
     1: ("post_lock_control_v", "post_lock"),
+    2: ("failure_kind",),
 }
 # Filled by the database, not by the writer.
 _DB_MANAGED = frozenset({"created_at", "updated_at"})
@@ -215,6 +221,145 @@ def render_schema_statements(schema: str = DEFAULT_SCHEMA) -> list[str]:
     ]
 
 
+# ------------------------------------------------------------ flat view
+#
+# One row per record with the commonly queried values pulled out of the JSON
+# columns, for SQL and Grafana. Derived, so it always agrees with the JSON
+# (including old rows and backfills) and needs no migration to extend.
+# Every JSON value is cast only when it has the expected JSON type, so one odd
+# row yields NULL there instead of an error for every query on the view.
+#
+# Columns may only be APPENDED: CREATE OR REPLACE VIEW, which the writer runs
+# on every schema check, cannot drop, rename or reorder them.
+
+FLAT_VIEW_NAME = "pdh_lock_results_flat"
+
+
+def _json_num(path: str) -> str:
+    return f"CASE WHEN jsonb_typeof({path}) = 'number' THEN ({path})::double precision END"
+
+
+def _json_int(path: str) -> str:
+    return (
+        f"CASE WHEN jsonb_typeof({path}) = 'number' "
+        f"THEN round(({path})::numeric)::integer END"
+    )
+
+
+def _json_bool(path: str) -> str:
+    return (
+        f"CASE jsonb_typeof({path}) WHEN 'boolean' THEN ({path})::boolean "
+        f"WHEN 'number' THEN ({path})::numeric <> 0 END"
+    )
+
+
+def _json_text(path: str) -> str:
+    return f"CASE WHEN jsonb_typeof({path}) = 'string' THEN {path} #>> '{{}}' END"
+
+
+_C = "characterization"
+_PL = "post_lock->'summary'"
+_P = "linien_config->'parameters'"
+_R = "refinement"
+
+FLAT_VIEW_COLUMNS: tuple[tuple[str, str], ...] = (
+    # The attempt
+    ("lock_acquisition_id", "lock_acquisition_id"),
+    ("attempt_started_at", "attempt_started_at"),
+    ("device_key", "device_key"),
+    ("laser_name", "laser_name"),
+    ("lock_source", "lock_source"),
+    ("record_version", "record_version"),
+    ("lock_command_status", "lock_command_status"),
+    ("failure_stage", "failure_stage"),
+    ("failure_kind", "failure_kind"),
+    ("verification_status", "verification_status"),
+    ("verification_reason", "verification_reason"),
+    # Lock settings (converted columns)
+    ("modulation_frequency_hz", "modulation_frequency_hz"),
+    ("demod_phase_deg", "demod_phase_deg"),
+    ("modulation_amplitude", "modulation_amplitude"),
+    ("pid_p", "pid_p"),
+    ("pid_i", "pid_i"),
+    ("pid_d", "pid_d"),
+    ("sweep_center_v", "sweep_center_v"),
+    ("sweep_amplitude_v", "sweep_amplitude_v"),
+    # Lock settings from the raw Linien parameters
+    ("target_slope_rising", _json_bool(f"{_P}->'target_slope_rising'")),
+    ("demodulation_multiplier_a", _json_int(f"{_P}->'demodulation_multiplier_a'")),
+    ("demodulation_multiplier_b", _json_int(f"{_P}->'demodulation_multiplier_b'")),
+    ("fast_b_input", _json_int(f"{_P}->'fast_b_input'")),
+    ("dual_channel", _json_bool(f"{_P}->'dual_channel'")),
+    ("sweep_speed", _json_int(f"{_P}->'sweep_speed'")),
+    (
+        "lock_indicator_enabled",
+        _json_bool("linien_config->'gateway'->'lock_indicator'->'enabled'"),
+    ),
+    # The discriminator, from the stored trace
+    ("characterization_status", "characterization_status"),
+    ("characterization_version", _json_int(f"{_C}->'version'")),
+    ("slope_method", _json_text(f"{_C}->'slope_method'")),
+    ("discriminator_slope_v_per_mhz", "discriminator_slope_v_per_mhz"),
+    ("slope_error_v_per_sweep_v", "slope_error_v_per_sweep_v"),
+    ("zero_crossing_sweep_v", "zero_crossing_sweep_v"),
+    ("peak_to_peak_v", "peak_to_peak_v"),
+    ("carrier_width_samples", _json_num(f"{_C}->'carrier_fit'->'width_samples'")),
+    ("carrier_width_sweep_v", _json_num(f"{_C}->'carrier_fit'->'width_sweep_v'")),
+    ("carrier_fit_residual", _json_num(f"{_C}->'carrier_fit'->'residual_fraction'")),
+    (
+        "carrier_under_resolved",
+        f"COALESCE(jsonb_typeof({_C}->'notes') = 'array' "
+        f"AND ({_C}->'notes') ? 'carrier_under_resolved', false)",
+    ),
+    ("hz_per_sweep_v", _json_num(f"{_C}->'frequency_calibration'->'hz_per_sweep_v'")),
+    (
+        "sideband_offset_sweep_v",
+        _json_num(f"{_C}->'frequency_calibration'->'sideband_offset_sweep_v'"),
+    ),
+    ("detection_score", _json_num(f"{_C}->'quality'->'score'")),
+    ("detection_symmetry", _json_num(f"{_C}->'quality'->'symmetry'")),
+    ("baseline_v", _json_num(f"{_C}->'baseline_v'")),
+    ("feature_width_sweep_v", _json_num(f"{_C}->'feature_width_sweep_v'")),
+    # The first seconds after the lock command
+    ("post_lock_end_reason", _json_text("post_lock->'end_reason'")),
+    ("post_lock_first_locked_at_s", _json_num(f"{_PL}->'first_locked_at_s'")),
+    ("post_lock_locked_fraction", _json_num(f"{_PL}->'locked_fraction'")),
+    ("post_lock_first_control_v", "post_lock_control_v"),
+    ("post_lock_last_control_v", _json_num(f"{_PL}->'last_control_v'")),
+    ("post_lock_control_drift_v", _json_num(f"{_PL}->'control_drift_v'")),
+    ("post_lock_mean_error_std_v", _json_num(f"{_PL}->'mean_error_std_v'")),
+    # Auto-lock refinement
+    ("refinement_attempted", f"COALESCE({_json_bool(f'{_R}->' + repr('attempted'))}, false)"),
+    ("refinement_trigger", _json_text(f"{_R}->'trigger'")),
+    ("refinement_failure_kind", _json_text(f"{_R}->'failure_kind'")),
+    (
+        "refinement_stage_count",
+        f"CASE WHEN jsonb_typeof({_R}->'stages') = 'array' "
+        f"THEN jsonb_array_length({_R}->'stages') END",
+    ),
+    (
+        "refinement_initial_resolution_samples",
+        _json_num(f"{_R}->'initial_resolution_samples'"),
+    ),
+    ("refinement_original_amplitude_v", _json_num(f"{_R}->'original_amplitude_v'")),
+    ("refinement_final_amplitude_v", _json_num(f"{_R}->'final_amplitude_v'")),
+    # The stored trace
+    ("trace_purpose", _json_text("trace_meta->'purpose'")),
+    ("trace_detector", _json_text("trace_meta->'detector'")),
+    ("trace_age_at_attempt_s", _json_num("trace_meta->'trace_age_at_attempt_s'")),
+)
+
+
+def render_view_statement(schema: str = DEFAULT_SCHEMA) -> str:
+    """The flat view, as one CREATE OR REPLACE VIEW statement."""
+    s = validate_schema_name(schema)
+    columns = ",\n".join(f"    {sql} AS {name}" for name, sql in FLAT_VIEW_COLUMNS)
+    return (
+        f"CREATE OR REPLACE VIEW {s}.{FLAT_VIEW_NAME} AS\nSELECT\n{columns}\n"
+        f"FROM {s}.{TABLE_NAME};"
+    )
+
+
 def render_init_sql(schema: str = DEFAULT_SCHEMA) -> str:
     """Contents of docker/postgres/postgres-init/01-init.sql."""
     header = (
@@ -223,7 +368,8 @@ def render_init_sql(schema: str = DEFAULT_SCHEMA) -> str:
         f"-- Lock-acquisition records, schema version {SCHEMA_VERSION}: one row per\n"
         "-- lock attempt, keyed by lock_acquisition_id.\n"
     )
-    return header + "\n" + "\n\n".join(render_schema_statements(schema)) + "\n"
+    statements = [*render_schema_statements(schema), render_view_statement(schema)]
+    return header + "\n" + "\n\n".join(statements) + "\n"
 
 
 def render_upsert_sql(schema: str = DEFAULT_SCHEMA) -> str:
@@ -388,6 +534,9 @@ def normalize_record(
         if hasattr(value, "timestamp") and callable(value.timestamp):
             value = value.timestamp()
         record[name] = _json_safe(value)
+    if "trace_x" in wanted and record.get("trace_x") is None:
+        # Not stored when it is computed from the sweep (record version 2).
+        record["trace_x"] = rebuild_trace_x(record)
     record["source"] = source
     record["persistence"] = persistence if persistence is not None else "persisted"
     return record
@@ -807,6 +956,9 @@ class LockResultPostgresService:
                 f"{SCHEMA_VERSION} (missing columns: {missing or 'none'}; "
                 f"unexpected columns: {extra or 'none'})."
             )
+        # Derived from the table, so (re)created on every check: a gateway
+        # that adds view columns brings an existing database along.
+        cur.execute(render_view_statement(schema))
 
     def _table_columns(self, cur: Any, schema: str) -> set[str]:
         cur.execute(
@@ -840,12 +992,37 @@ class LockResultPostgresService:
                 cur.execute(
                     f"ALTER TABLE {schema}.{TABLE_NAME} ADD COLUMN {column} {by_name[column]}"
                 )
+            if "failure_kind" in SCHEMA_UPGRADES[version]:
+                self._fill_failure_kind(cur, schema)
             version += 1
         cur.execute(
             f"UPDATE {schema}.{VERSION_TABLE_NAME} SET schema_version = %s",
             (SCHEMA_VERSION,),
         )
         logger.info("Upgraded %s.%s to schema version %s", schema, TABLE_NAME, SCHEMA_VERSION)
+
+    @staticmethod
+    def _fill_failure_kind(cur: Any, schema: str) -> None:
+        """Classify the failures recorded before failure_kind existed, from
+        their stored message (the same classifier the writer uses)."""
+        cur.execute(
+            f"SELECT lock_acquisition_id::text, failure_stage, failure_reason, "
+            f"refinement->>'failure_kind', lock_command_status "
+            f"FROM {schema}.{TABLE_NAME} "
+            "WHERE failure_reason IS NOT NULL OR lock_command_status = 'rejected'"
+        )
+        for row_id, stage, reason, refinement_kind, command_status in cur.fetchall() or []:
+            kind = classify_failure(
+                stage=stage,
+                reason=reason,
+                refinement={"failure_kind": refinement_kind} if refinement_kind else None,
+                lock_command_status=command_status,
+            )
+            cur.execute(
+                f"UPDATE {schema}.{TABLE_NAME} SET failure_kind = %s "
+                "WHERE lock_acquisition_id = %s::uuid",
+                (kind, row_id),
+            )
 
     def _ensure_schema(self) -> None:
         if psycopg is None:
