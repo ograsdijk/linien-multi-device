@@ -48,3 +48,18 @@ def test_non_finite_values_are_sanitized():
     )
     # nan/inf coerced to 0 before reduction -> finite result, not None
     assert stats.control_mean_v == 0.0
+
+
+def test_chain_b_stats():
+    from app.chain_b import CHAIN_B_SIGNAL
+
+    stats = compute_signal_stats({CHAIN_B_SIGNAL: [ADC_SCALE, 3 * ADC_SCALE]})
+    assert stats.chain_b_mean_v == 2.0
+    assert stats.chain_b_std_v == 1.0
+    assert stats.monitor_mean_v is None
+
+
+def test_no_chain_b_stats_without_chain_b():
+    stats = compute_signal_stats({"monitor_signal": [1.0, 2.0]})
+    assert stats.chain_b_mean_v is None
+    assert stats.chain_b_std_v is None

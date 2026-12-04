@@ -43,10 +43,13 @@ FAILURE_STAGES = (
 # Trace roles. The primary trace is always the combined error signal Linien
 # locks on. The secondary trace is whatever the board sent on the second input:
 # a monitor photodiode, or -- in dual-channel mode -- a second demodulated error
-# signal, which must never be labelled a monitor.
+# signal, which must never be labelled a monitor, or -- on a 2f server with chain B
+# on FAST IN 1 -- chain B demodulated at a harmonic (the record's linien_config
+# says which: demodulation_multiplier_b). Chain B at DC is the monitor.
 TRACE_ROLE_COMBINED_ERROR = "combined_error"
 SECONDARY_ROLE_MONITOR = "monitor"
 SECONDARY_ROLE_ERROR_SIGNAL_2 = "error_signal_2"
+SECONDARY_ROLE_CHAIN_B = "chain_b"
 
 # How many detection captures one attempt keeps. A refinement walk analyses a
 # handful of frames; the one that matters is always among the most recent.
@@ -295,6 +298,8 @@ _POST_LOCK_STATS = (
     "error_mean_abs_v",
     "monitor_mean_v",
     "monitor_std_v",
+    "chain_b_mean_v",
+    "chain_b_std_v",
 )
 
 

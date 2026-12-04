@@ -652,3 +652,38 @@ def test_the_auto_lock_response_schema_accepts_the_id_and_still_accepts_old_payl
     assert (
         ResponseModel(**old, lock_acquisition_id="abc").lock_acquisition_id == "abc"
     )
+
+
+def test_demodulated_chain_b_is_recorded_as_chain_b():
+    """2f server, chain B on FAST IN 1 at 2f: the second trace is chain B, which
+    is neither a monitor nor a second error signal."""
+    from app.chain_b import normalize_chain_b
+
+    session, postgres = _session()
+    chain_b = _ramp(-700.0)
+    to_plot, multiplier = normalize_chain_b(
+        {"error_signal_1": _ramp(3000.0), "secondary_demod_signal": chain_b}, 2
+    )
+    _real_stream_frame(session, to_plot, dual_channel=False, chain_b_multiplier=multiplier)
+
+    session.start_lock()
+
+    row = postgres.rows[0]
+    assert row["secondary_trace_role"] == "chain_b"
+    assert row["secondary_trace_y"] == pytest.approx((chain_b / ADC_SCALE).tolist())
+    assert row["trace_meta"]["secondary_role"] == "chain_b"
+
+
+def test_dc_chain_b_is_recorded_as_the_monitor():
+    from app.chain_b import normalize_chain_b
+
+    session, postgres = _session()
+    level = np.full(N, 900.0)
+    to_plot, _ = normalize_chain_b(
+        {"error_signal_1": _ramp(3000.0), "secondary_demod_signal": level}, 0
+    )
+    _real_stream_frame(session, to_plot, dual_channel=False)
+
+    session.start_lock()
+
+    assert postgres.rows[0]["secondary_trace_role"] == "monitor"

@@ -13,8 +13,10 @@ once, where `to_plot` is decoded:
     `monitor_signal`, so the monitor-based lock indicator, the auto-lock level
     check, the monitor history and the monitor statistics work unchanged. The
     quadrature is dropped (zero at the DC phase of 0).
-  - 1f..5f: `chain_b_signal` and `chain_b_quadrature`, a demodulated signal that is
-    plotted but never treated as a level.
+  - 1f..5f: `chain_b_signal` and `chain_b_quadrature`, a demodulated signal. It is
+    plotted, kept in lock records (role `chain_b`) and signal statistics, and the
+    lock indicator's monitor check can threshold its mean (monitor_source
+    `chain_b`, e.g. a 2f lock indicator); the auto-lock level check never uses it.
 """
 from __future__ import annotations
 

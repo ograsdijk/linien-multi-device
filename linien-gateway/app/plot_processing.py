@@ -67,6 +67,9 @@ class PlotState:
     # when the device has no monitor (e.g. channel B carries error_signal_2). Distinct
     # from last_plot_data[1] (= monitor_or_error_signal_2, which can be a 2nd error signal).
     last_monitor_signal: Optional[np.ndarray] = None
+    # Chain B demodulated at a harmonic (2f server, fast_b_input = 1); None otherwise.
+    # When set it is last_plot_data[1], and lock records label it chain_b.
+    last_chain_b_signal: Optional[np.ndarray] = None
     last_unlocked_trace_at: float | None = None
     # Monotonically increasing per-device identity for each stored unlocked
     # trace (1-based; 0 = none stored yet). Incremented alongside
@@ -386,6 +389,7 @@ def build_plot_frame(
         # auto-lock can do a transmission/reflection level check on it, rather than on
         # monitor_or_error_signal_2 (which is error_signal_2 on dual-error devices).
         state.last_monitor_signal = monitor_signal
+        state.last_chain_b_signal = chain_b
         state.last_unlocked_trace_at = time.time()
         state.last_unlocked_frame_id += 1
         state.recent_unlocked_traces.append((state.last_unlocked_frame_id, combined_error))

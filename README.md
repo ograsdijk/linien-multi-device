@@ -30,7 +30,13 @@ Linien laser-lock devices from one interface.
 - 2f boards (linien-server `2.1.0+2f`, see the `ograsdijk/linien` fork): a switch to
   let chain B demodulate FAST IN 1 (e.g. at 2f) next to the error signal, or pass its
   DC level, which the gateway treats as the monitor signal (lock indicator,
-  auto-lock level check, monitor history). Hidden on stock boards.
+  auto-lock level check, monitor history). Hidden on stock boards. The lock indicator's
+  monitor check (and so auto-relock) can read chain B demodulated at a harmonic
+  instead of the monitor ("Monitor check reads: Chain B"), e.g. a 2f lock indicator
+  on a photodiode shared with other lasers; REST `status()` reports its
+  `chain_b_mean_v` / `chain_b_std_v`. While chain B is not demodulated (Demod B at
+  DC, chain B not on FAST IN 1) that check is skipped, not failed, so auto-relock does
+  not relock a locked laser.
 - Broadband PSD (power-spectral-density) noise-spectrum acquisition: a server-side
   measurement on locked devices, streamed live to a viewer and tailable over REST.
 - Connection-drop diagnosis: when a device drops, the gateway probes it out-of-band
@@ -492,7 +498,7 @@ sweep geometry of that same sweep:
 | Column | Content |
 |---|---|
 | `trace_y` | Combined error signal Linien locks on (`trace_y_role = "combined_error"`), in plot volts: ADC counts / 8192. |
-| `secondary_trace_y` | The second input, with `secondary_trace_role`: `monitor` (photodiode) or `error_signal_2` (dual-channel mode: a second demodulated error signal, **not** a monitor). |
+| `secondary_trace_y` | The second input, with `secondary_trace_role`: `monitor` (photodiode), `error_signal_2` (dual-channel mode: a second demodulated error signal, **not** a monitor), or `chain_b` (2f server with chain B on FAST IN 1, demodulated at the harmonic in `linien_config.parameters.demodulation_multiplier_b`; at DC chain B is stored as `monitor`). |
 | `trace_x` | Sweep axis. `trace_x_source = "reconstructed_from_sweep"`: volts, sample *k* of *n* at `sweep_center_v − sweep_amplitude_v + 2·sweep_amplitude_v·k/(n−1)`. The board does not report per-sample sweep voltages; this is the same mapping the auto-lock uses to command a lock point, so it is validated by every auto-lock that lands on target. `sample_index` (units `sample`) when the geometry is unknown or the sweep is paused. |
 | `sweep_center_v`, `sweep_amplitude_v` | The geometry of the stored trace, read back from the device right after the trace was copied (`trace_meta.geometry_read_at`). |
 | `trace_meta` (JSONB) | `purpose`, `detector`, `frame_id`, `frame_processed_at` (gateway processing time, not board acquisition time), `trace_age_at_attempt_s`, `n_samples`, `secondary_n_samples`, `secondary_length_mismatch`, `dual_channel`, `channel_mixing`, `sweep_paused`, `x_axis_source`, `x_axis_model`, `y_scale`. |
@@ -540,8 +546,9 @@ when another attempt starts on the device):
   (ADC counts / 8192, Linien's full scale).
 - `post_lock` (JSON): per frame, `t_s` since the lock command, Linien's `lock` flag and
   the frame's `control_mean_v`, `control_std_v`, `error_std_v`, `error_mean_abs_v`,
-  `monitor_mean_v`, `monitor_std_v` (null while unlocked); the first locked frame's
-  control, error and monitor time traces (`first_locked_frame`, 512 points); and a
+  `monitor_mean_v`, `monitor_std_v`, and on 2f servers with a demodulated chain B
+  `chain_b_mean_v`, `chain_b_std_v` (null while unlocked or absent); the first locked
+  frame's control, error, monitor and chain B time traces (`first_locked_frame`, 512 points); and a
   `summary` (`first_locked_at_s`, `locked_fraction`, `first_control_v`,
   `last_control_v`, `control_drift_v`, `mean_error_std_v`). `end_reason` says why the
   capture ended (`window_elapsed`, `superseded_by_new_attempt`, `no_plot_frames`).
