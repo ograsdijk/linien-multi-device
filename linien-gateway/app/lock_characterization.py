@@ -25,7 +25,7 @@ import numpy as np
 from .auto_lock_scan import (
     AutoLockScanResult,
     AutoLockScanSettings,
-    _crossing_slope_v_per_v,
+    _carrier_slope_v_per_v,
     _half_range_to_points,
     _moving_average,
     _peak_offsets,
@@ -34,7 +34,11 @@ from .auto_lock_scan import (
 )
 from .lock_acquisition import TraceSnapshot
 
-CHARACTERIZATION_VERSION = 1
+# 2: carrier slope from a dispersive-Lorentzian fit to the raw trace (was a
+# straight line on the smoothed trace, which read 1.5-3x low on narrow carriers).
+CHARACTERIZATION_VERSION = 2
+# Below this fitted lobe separation (samples) the slope is flagged as unreliable.
+CARRIER_WELL_RESOLVED_SAMPLES = 6.0
 METHOD = "auto_lock_scan.find_auto_lock_target"
 
 
@@ -227,12 +231,28 @@ def _characterize(
         settings.half_range_sweep_v, n, trace.sweep_amplitude_v
     )
     crossing_idx = float(result.crossing_index or result.target_index)
-    slope_v_per_v = _crossing_slope_v_per_v(
-        smoothed, crossing_idx, half_range_pts, float(trace.sweep_amplitude_v)
+    slope_v_per_v, slope_method, carrier_fit = _carrier_slope_v_per_v(
+        error_raw=raw,
+        error_smoothed=smoothed,
+        crossing_idx_float=crossing_idx,
+        slope_rising=bool(result.target_slope_rising),
+        half_range_pts=half_range_pts,
+        sweep_amplitude_v=float(trace.sweep_amplitude_v),
+        sideband_offset_pts=result.sideband_offset_samples,
     )
     notes: list[str] = []
     if slope_v_per_v is None:
         notes.append("slope_not_resolvable")
+    elif slope_method == "linear_fit":
+        # The straight-line fallback reads low (see _fit_carrier_dispersion).
+        notes.append("slope_from_linear_fallback")
+    if (
+        carrier_fit is not None
+        and carrier_fit.width_samples < CARRIER_WELL_RESOLVED_SAMPLES
+    ):
+        # A carrier only a few samples wide still reads low even with the fit
+        # (measured: ~0.6x at 4-5 samples); a narrower scan resolves it.
+        notes.append("carrier_under_resolved")
 
     # Lobe-peak separation around the carrier crossing (the dispersive feature
     # width). Reported only when both nearest lobe peaks were found as real
@@ -271,6 +291,17 @@ def _characterize(
         "zero_crossing_index": crossing_idx,
         "target_slope_rising": bool(result.target_slope_rising),
         "slope_error_v_per_sweep_v": slope_v_per_v,
+        "slope_method": slope_method,
+        "carrier_fit": (
+            {
+                "width_sweep_v": float(carrier_fit.width_samples) * vps,
+                "width_samples": float(carrier_fit.width_samples),
+                "residual_fraction": float(carrier_fit.residual_fraction),
+                "n_samples": int(carrier_fit.n_samples),
+            }
+            if carrier_fit is not None
+            else None
+        ),
         "discriminator_slope_v_per_mhz": (
             float(result.discriminator_slope_v_per_mhz) if calibrated else None
         ),

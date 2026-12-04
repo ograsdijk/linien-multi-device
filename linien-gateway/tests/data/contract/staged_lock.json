@@ -1,7 +1,9 @@
 {
+ "carrier_width_samples": 21.25059924,
  "crossing_index": 255.5140858,
  "detail": "Staged auto-lock started.",
- "discriminator_slope_v_per_mhz": 0.1402154154,
+ "discriminator_slope_method": "dispersion_fit",
+ "discriminator_slope_v_per_mhz": 0.1552393735,
  "feature_amplitude": 0.5594222571,
  "handover_command_timing": null,
  "hysteresis": {

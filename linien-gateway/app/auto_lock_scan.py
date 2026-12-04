@@ -310,6 +310,13 @@ class AutoLockScanResult:
     # Sub-sample (linearly interpolated) crossing position, in samples --
     # `target_index` rounded to the nearest sample.
     crossing_index: float = 0.0
+    # How discriminator_slope_v_per_mhz was measured: "dispersion_fit"
+    # (dispersive-Lorentzian fit to the raw carrier) or "linear_fit" (the
+    # straight-line fallback, biased low); None when there is no slope.
+    discriminator_slope_method: str | None = None
+    # Fitted lobe-peak separation of the carrier in samples (dispersion_fit
+    # only): how well the scan resolved it. A few samples is marginal.
+    carrier_width_samples: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -329,6 +336,8 @@ class AutoLockScanResult:
             "sideband_offset_samples": self.sideband_offset_samples,
             "monitor_contrast": self.monitor_contrast,
             "crossing_index": self.crossing_index,
+            "discriminator_slope_method": self.discriminator_slope_method,
+            "carrier_width_samples": self.carrier_width_samples,
         }
 
 
@@ -983,6 +992,182 @@ def _crossing_slope_v_per_v(
     return slope_per_sample / volt_per_sample
 
 
+@dataclass(frozen=True)
+class CarrierDispersionFit:
+    """Dispersive-Lorentzian fit to the PDH carrier, on the sample axis.
+
+    Model: ``A * u / (1 + u**2) + c`` with ``u = 2 (k - x0) / width``, averaged
+    over each one-sample bin (the scope decimation averages, so each plotted
+    sample is the mean over its bin). ``width`` is the lobe-peak separation (the
+    cavity linewidth on the sweep axis); the slope at the zero crossing is
+    ``2 A / width``.
+    """
+
+    slope_per_sample: float
+    width_samples: float
+    center_samples: float
+    amplitude: float
+    residual_fraction: float  # rms residual / fitted peak-to-peak
+    n_samples: int
+
+
+# Smallest lobe separation (samples) the fit is trusted at: below this the
+# carrier is a couple of samples wide and no estimator resolves its slope.
+_DISPERSION_FIT_MIN_WIDTH_PTS = 3.0
+# Largest rms residual, as a fraction of the fitted peak-to-peak, for the fit to
+# count as describing a dispersive carrier at all. Real cavity carriers fit at
+# 1-5% (2026-12-04 lab traces); a step fits at ~11%.
+_DISPERSION_FIT_MAX_RESIDUAL = 0.08
+
+
+def _binned_dispersion(k: np.ndarray, x0: np.ndarray, width: np.ndarray) -> np.ndarray:
+    """Unit-amplitude dispersive Lorentzian averaged over [k - 1/2, k + 1/2].
+
+    The bin average of ``u / (1 + u**2)`` is analytic:
+    ``(width / 4) * (log1p(u_hi**2) - log1p(u_lo**2))`` in samples."""
+    u_hi = 2.0 * (k + 0.5 - x0) / width
+    u_lo = 2.0 * (k - 0.5 - x0) / width
+    return (width / 4.0) * (np.log1p(u_hi * u_hi) - np.log1p(u_lo * u_lo))
+
+
+def _fit_carrier_dispersion(
+    error_raw: np.ndarray,
+    crossing_idx_float: float,
+    lobe_separation_pts: float,
+    *,
+    max_half_window_pts: float | None = None,
+    slope_rising: bool | None = None,
+) -> CarrierDispersionFit | None:
+    """Fit the carrier crossing with a bin-averaged dispersive Lorentzian.
+
+    Why not a straight line: even between its lobe peaks a dispersion curve is
+    bent, so a line over that region reads ~0.7x the slope at the crossing, and
+    a line over a window set in sweep volts (not by the feature) runs past the
+    lobes on a narrow carrier and flattens further. The fit uses the curve's
+    whole shape, so it holds down to a few samples between the lobe peaks.
+
+    Fits the UNSMOOTHED trace over +/-3 lobe separations around the crossing
+    (capped by ``max_half_window_pts``, e.g. to stay clear of the sidebands).
+    A and the offset are solved linearly at each (x0, width) of a grid; the
+    grid is then refined once around the best point. Returns None if the
+    window is too small, the best width is unresolved, the fitted slope has
+    the wrong sign, or the residual says the shape is not a dispersive carrier.
+    """
+    error_raw = np.asarray(error_raw, dtype=float)
+    n = len(error_raw)
+    sep = float(lobe_separation_pts)
+    if n < 8 or not np.isfinite(sep) or sep < 1.0:
+        return None
+    half = 3.0 * sep
+    if max_half_window_pts is not None and max_half_window_pts > 0:
+        half = min(half, float(max_half_window_pts))
+    half = max(half, 4.0)
+    anchor = float(crossing_idx_float)
+    lo = max(0, int(np.floor(anchor - half)))
+    hi = min(n, int(np.ceil(anchor + half)) + 1)
+    if hi - lo < 8:
+        return None
+    k = np.arange(lo, hi, dtype=float)
+    y = error_raw[lo:hi]
+    if not np.all(np.isfinite(y)):
+        return None
+
+    def _solve(x0_grid: np.ndarray, w_grid: np.ndarray):
+        X0, W = np.meshgrid(x0_grid, w_grid, indexing="ij")
+        f = _binned_dispersion(k[None, None, :], X0[..., None], W[..., None])
+        # Linear least squares for y = A f + c at every grid point.
+        m = float(len(k))
+        sf = f.sum(-1)
+        sff = (f * f).sum(-1)
+        sy = float(y.sum())
+        sfy = (f * y).sum(-1)
+        det = m * sff - sf * sf
+        with np.errstate(divide="ignore", invalid="ignore"):
+            A = (m * sfy - sf * sy) / det
+            c = (sy - A * sf) / m
+        resid = y[None, None, :] - (A[..., None] * f + c[..., None])
+        sse = np.where(np.isfinite(A), (resid * resid).sum(-1), np.inf)
+        i, j = np.unravel_index(int(np.argmin(sse)), sse.shape)
+        return X0[i, j], W[i, j], A[i, j], c[i, j], sse[i, j]
+
+    w_min = max(0.5, 0.25 * sep)
+    w_max = max(4.0 * sep, w_min * 2.0)
+    x0_grid = anchor + np.linspace(-0.5, 0.5, 21) * max(sep, 2.0)
+    w_grid = np.geomspace(w_min, w_max, 49)
+    x0, w, A, c, _ = _solve(x0_grid, w_grid)
+    # One refinement pass around the coarse optimum.
+    dx = (x0_grid[1] - x0_grid[0])
+    rw = float(w_grid[1] / w_grid[0])
+    x0, w, A, c, sse = _solve(
+        x0 + np.linspace(-dx, dx, 21), w * np.geomspace(1.0 / rw, rw, 21)
+    )
+    if not (np.isfinite(A) and np.isfinite(w) and np.isfinite(sse)):
+        return None
+    pp = abs(float(A))  # peak-to-peak of A u / (1 + u^2) is |A|
+    if pp <= 0.0 or w < _DISPERSION_FIT_MIN_WIDTH_PTS or w >= 2.0 * half:
+        return None
+    residual_fraction = float(np.sqrt(sse / len(k)) / pp)
+    if residual_fraction > _DISPERSION_FIT_MAX_RESIDUAL:
+        return None
+    slope = 2.0 * float(A) / float(w)
+    if slope_rising is not None and (slope > 0.0) != bool(slope_rising):
+        return None
+    return CarrierDispersionFit(
+        slope_per_sample=float(slope),
+        width_samples=float(w),
+        center_samples=float(x0),
+        amplitude=float(A),
+        residual_fraction=residual_fraction,
+        n_samples=int(len(k)),
+    )
+
+
+def _carrier_slope_v_per_v(
+    *,
+    error_raw: np.ndarray,
+    error_smoothed: np.ndarray,
+    crossing_idx_float: float,
+    slope_rising: bool,
+    half_range_pts: int,
+    sweep_amplitude_v: float,
+    sideband_offset_pts: float | None = None,
+) -> tuple[float | None, str | None, CarrierDispersionFit | None]:
+    """Carrier discriminator slope on the sweep axis, best method first.
+
+    Returns ``(slope_err_per_sweep_v, method, fit)``. ``method`` is
+    ``"dispersion_fit"`` when :func:`_fit_carrier_dispersion` succeeds, else
+    ``"linear_fit"`` (the older straight-line fit on the smoothed trace, kept as
+    a fallback), or None when neither resolves a slope."""
+    n = len(error_raw)
+    amplitude = abs(float(sweep_amplitude_v))
+    if n >= 4 and amplitude > 1e-9:
+        vps = 2.0 * amplitude / (n - 1)
+        anchor = int(round(crossing_idx_float))
+        cap = max(2, n // 8)
+        if sideband_offset_pts and sideband_offset_pts > 0:
+            cap = max(2, min(cap, int(0.45 * float(sideband_offset_pts))))
+        left_off, right_off = _peak_offsets(error_smoothed, anchor, cap, slope_rising)
+        fallback = max(2, n // 8)
+        if 0 < left_off < fallback and 0 < right_off < fallback:
+            fit = _fit_carrier_dispersion(
+                error_raw,
+                crossing_idx_float,
+                float(left_off + right_off),
+                max_half_window_pts=(
+                    0.45 * float(sideband_offset_pts)
+                    if sideband_offset_pts and sideband_offset_pts > 0
+                    else None
+                ),
+                slope_rising=slope_rising,
+            )
+            if fit is not None:
+                return fit.slope_per_sample / vps, "dispersion_fit", fit
+    linear = _crossing_slope_v_per_v(
+        error_smoothed, crossing_idx_float, half_range_pts, float(sweep_amplitude_v)
+    )
+    return linear, ("linear_fit" if linear is not None else None), None
+
+
 def _sideband_offset_pts(
     error: np.ndarray, anchor: int, carrier_rising: bool, *, exclusion_pts: int
 ) -> float | None:
@@ -1281,16 +1466,28 @@ def _finalize_candidate(
                 else:
                     sideband_offset_v = None
 
+    slope_method: str | None = None
+    carrier_width_samples: float | None = None
     if hz_per_v is not None and hz_per_v > 0.0:
         # Discriminator gain: error-curve steepness on the sweep axis
         # [err/sweep-V] divided by the sideband frequency calibration
         # [Hz/sweep-V] gives err/Hz; ×1e6 -> err per MHz. Magnitude only
         # (sign is the lock-slope direction, irrelevant for a noise std).
-        s_err = _crossing_slope_v_per_v(
-            error, candidate.index_float, half_range_pts, float(sweep_amplitude_v)
+        s_err, slope_method, fit = _carrier_slope_v_per_v(
+            error_raw=error_raw,
+            error_smoothed=error,
+            crossing_idx_float=candidate.index_float,
+            slope_rising=candidate.target_slope_rising,
+            half_range_pts=half_range_pts,
+            sweep_amplitude_v=float(sweep_amplitude_v),
+            sideband_offset_pts=sideband_offset_samples,
         )
+        if fit is not None:
+            carrier_width_samples = fit.width_samples
         if s_err is not None and s_err != 0.0:
             discriminator_slope_v_per_mhz = abs(s_err) / hz_per_v * 1.0e6
+        else:
+            slope_method = None
 
     # feature_amplitude: PDH lobe peak-to-peak -- the sum of the two
     # opposite-sign lobe excursions around the crossing, on the UNSMOOTHED
@@ -1340,6 +1537,8 @@ def _finalize_candidate(
             else None
         ),
         crossing_index=float(candidate.index_float),
+        discriminator_slope_method=slope_method,
+        carrier_width_samples=carrier_width_samples,
     )
 
 

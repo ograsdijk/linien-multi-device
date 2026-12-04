@@ -227,6 +227,11 @@ class AutoLockScanResult(BaseModel):
     sideband_offset_samples: Optional[float] = None
     monitor_contrast: Optional[float] = None
     crossing_index: Optional[float] = None
+    # How discriminator_slope_v_per_mhz was measured ("dispersion_fit" or the
+    # "linear_fit" fallback) and the fitted carrier width in samples. Declared
+    # for the same extra="forbid" reason as discriminator_slope_v_per_mhz.
+    discriminator_slope_method: Optional[str] = None
+    carrier_width_samples: Optional[float] = None
     detail: Optional[str] = None
     # A trajectory-aware run records every temporary geometry and detection so
     # operators can see when scan-history motion, rather than a bad lock point,
