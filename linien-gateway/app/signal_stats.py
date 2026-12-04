@@ -17,6 +17,8 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from .chain_b import CHAIN_B_SIGNAL
+
 # Canonical ADC scale (counts per volt). Single source of truth -- plot_processing
 # imports this as ``V`` rather than redefining it.
 ADC_SCALE = 8192.0
@@ -48,6 +50,9 @@ class SignalStats:
     error_mean_abs_v: float | None = None
     monitor_mean_v: float | None = None
     monitor_std_v: float | None = None
+    # Chain B demodulated at a harmonic (2f server); at DC chain B is the monitor.
+    chain_b_mean_v: float | None = None
+    chain_b_std_v: float | None = None
 
 
 def compute_signal_stats(to_plot: Mapping[str, Any] | None) -> SignalStats:
@@ -73,5 +78,10 @@ def compute_signal_stats(to_plot: Mapping[str, Any] | None) -> SignalStats:
     if monitor is not None:
         stats.monitor_mean_v = float(np.mean(monitor) / ADC_SCALE)
         stats.monitor_std_v = float(np.std(monitor) / ADC_SCALE)
+
+    chain_b = _plot_array(to_plot, CHAIN_B_SIGNAL)
+    if chain_b is not None:
+        stats.chain_b_mean_v = float(np.mean(chain_b) / ADC_SCALE)
+        stats.chain_b_std_v = float(np.std(chain_b) / ADC_SCALE)
 
     return stats

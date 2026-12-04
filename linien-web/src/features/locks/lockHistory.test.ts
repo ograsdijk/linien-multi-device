@@ -7,6 +7,7 @@ import {
   historyQuery,
   lockMarkers,
   orderSettings,
+  secondaryTraceLabel,
   verificationDisplay,
   type LockAcquisitionRecord,
   type SettingRow,
@@ -198,5 +199,22 @@ describe('control marker', () => {
     expect(lockMarkers(record({ post_lock: postLock(null, null) })).summary).toBe(
       'No frame showed the board locked within 10 s of the lock command.',
     );
+  });
+});
+
+describe('secondaryTraceLabel', () => {
+  it('names the monitor and dual-channel error signal 2', () => {
+    expect(secondaryTraceLabel({ secondary_trace_role: 'monitor' })).toBe('Monitor');
+    expect(secondaryTraceLabel({ secondary_trace_role: 'error_signal_2' })).toBe('Error B');
+  });
+
+  it('names chain B with its harmonic', () => {
+    expect(
+      secondaryTraceLabel({
+        secondary_trace_role: 'chain_b',
+        linien_config: { parameters: { demodulation_multiplier_b: 2 } },
+      }),
+    ).toBe('Chain B (2f)');
+    expect(secondaryTraceLabel({ secondary_trace_role: 'chain_b' })).toBe('Chain B');
   });
 });

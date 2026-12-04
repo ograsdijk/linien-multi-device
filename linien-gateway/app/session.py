@@ -64,8 +64,10 @@ from .lock_refinement import (
     plan_refinement_step,
 )
 from .lock_indicator import LockIndicatorConfig, LockIndicatorEvaluator
+from .chain_b import CHAIN_B_SIGNAL, normalize_chain_b
 from .linien_config import build_linien_config
 from .lock_acquisition import (
+    SECONDARY_ROLE_CHAIN_B,
     SECONDARY_ROLE_ERROR_SIGNAL_2,
     SECONDARY_ROLE_MONITOR,
     LockAcquisition,
@@ -1255,6 +1257,7 @@ class DeviceSession:
             "control_mean_v",
             "control_std_v",
             "monitor_mean_v",
+            "chain_b_mean_v",
         )
         return {key: signal_stats.get(key) for key in keys if key in signal_stats}
 
@@ -1622,6 +1625,7 @@ class DeviceSession:
                 ("control", "control_signal"),
                 ("error", "error_signal"),
                 ("monitor", "monitor_signal"),
+                ("chain_b", CHAIN_B_SIGNAL),
             ):
                 values = to_plot.get(key)
                 if values is not None:
@@ -1747,21 +1751,23 @@ class DeviceSession:
 
     @staticmethod
     def _secondary_from_plot_data(
-        plot_data: list[Any], monitor_raw: Any
+        plot_data: list[Any], monitor_raw: Any, chain_b_raw: Any = None
     ) -> tuple[np.ndarray | None, str | None]:
         """The second input's trace (volts) and what it is.
 
         last_plot_data[1] is error_signal_2 whenever the board sent one (dual
-        channel); it is the monitor only when it IS last_monitor_signal.
+        channel); it is the monitor only when it IS last_monitor_signal, and
+        chain B (2f server, demodulated) only when it IS last_chain_b_signal.
         """
         secondary_raw = plot_data[1] if len(plot_data) > 1 else None
         if secondary_raw is None:
             return None, None
-        role = (
-            SECONDARY_ROLE_MONITOR
-            if monitor_raw is not None and secondary_raw is monitor_raw
-            else SECONDARY_ROLE_ERROR_SIGNAL_2
-        )
+        if monitor_raw is not None and secondary_raw is monitor_raw:
+            role = SECONDARY_ROLE_MONITOR
+        elif chain_b_raw is not None and secondary_raw is chain_b_raw:
+            role = SECONDARY_ROLE_CHAIN_B
+        else:
+            role = SECONDARY_ROLE_ERROR_SIGNAL_2
         return np.array(secondary_raw, copy=True, dtype=float) / ADC_SCALE, role
 
     def _note_frame_for_acquisition(
@@ -1771,12 +1777,15 @@ class DeviceSession:
         monitor_raw: Any,
         frame_id: int | None,
         processed_at: float | None,
+        chain_b_raw: Any = None,
     ) -> None:
         """Remember which frame a trace handed to a detector came from."""
         acquisition = current_acquisition()
         if acquisition is None:
             return
-        secondary_v, role = self._secondary_from_plot_data(plot_data, monitor_raw)
+        secondary_v, role = self._secondary_from_plot_data(
+            plot_data, monitor_raw, chain_b_raw
+        )
         acquisition.note_frame(
             error_trace,
             {
@@ -1854,12 +1863,15 @@ class DeviceSession:
         with self._state_lock:
             plot_data = self.plot_state.last_plot_data
             monitor_raw = self.plot_state.last_monitor_signal
+            chain_b_raw = getattr(self.plot_state, "last_chain_b_signal", None)
             frame_id = int(self.plot_state.last_unlocked_frame_id)
             processed_at = self.plot_state.last_unlocked_trace_at
             if plot_data is None or len(plot_data) < 3 or plot_data[2] is None:
                 return unavailable_trace("no_unlocked_trace_cached", purpose=purpose)
             error_v = np.array(plot_data[2], copy=True, dtype=float) / ADC_SCALE
-            secondary_v, role = self._secondary_from_plot_data(plot_data, monitor_raw)
+            secondary_v, role = self._secondary_from_plot_data(
+                plot_data, monitor_raw, chain_b_raw
+            )
             frame_geometry = self._unlocked_geometry_by_frame.get(frame_id)
         if bool(self._read_param_fast("lock", False)):
             return unavailable_trace("device_already_locked", purpose=purpose)
@@ -2672,6 +2684,8 @@ class DeviceSession:
             error_std_v: float | None = None
             monitor_mean_v: float | None = None
             monitor_std_v: float | None = None
+            chain_b_mean_v: float | None = None
+            chain_b_std_v: float | None = None
             indicator_state: str | None = None
             slope_v_per_mhz = self._discriminator_slope_v_per_mhz
             if isinstance(self.last_plot_frame, dict):
@@ -2692,6 +2706,8 @@ class DeviceSession:
                     error_std_v = _coerce_float(stats.get("error_std_v"))
                     monitor_mean_v = _coerce_float(stats.get("monitor_mean_v"))
                     monitor_std_v = _coerce_float(stats.get("monitor_std_v"))
+                    chain_b_mean_v = _coerce_float(stats.get("chain_b_mean_v"))
+                    chain_b_std_v = _coerce_float(stats.get("chain_b_std_v"))
         auto_relock_status = self.auto_relock.get_status()
         control_metrics = {
             "control_mean_v": control_mean_v,
@@ -2699,6 +2715,8 @@ class DeviceSession:
             "error_std_v": error_std_v,
             "monitor_mean_v": monitor_mean_v,
             "monitor_std_v": monitor_std_v,
+            "chain_b_mean_v": chain_b_mean_v,
+            "chain_b_std_v": chain_b_std_v,
             "discriminator_slope_v_per_mhz": slope_v_per_mhz,
             "lock_error_mhz": _lock_error_mhz(error_std_v, slope_v_per_mhz),
             "lock_indicator_state": indicator_state,
@@ -2716,6 +2734,7 @@ class DeviceSession:
             # The *true* monitor (None if the device has no monitor signal), not
             # last_plot_data[1] which is monitor_or_error_signal_2.
             monitor_trace_raw = self.plot_state.last_monitor_signal
+            chain_b_trace_raw = getattr(self.plot_state, "last_chain_b_signal", None)
             # Frame identity for the acquisition record, read under the same
             # lock as the trace. Optional: a plot state without a frame counter
             # simply leaves it out of the record.
@@ -2732,7 +2751,12 @@ class DeviceSession:
             else None
         )
         self._note_frame_for_acquisition(
-            error_trace, plot_data, monitor_trace_raw, frame_id, acquired_at
+            error_trace,
+            plot_data,
+            monitor_trace_raw,
+            frame_id,
+            acquired_at,
+            chain_b_raw=chain_b_trace_raw,
         )
         return error_trace, monitor_trace
 
@@ -3114,8 +3138,14 @@ class DeviceSession:
         to_plot = self._decode_to_plot_payload(value)
         if to_plot is None:
             return
+        # 2f server with chain B on FAST IN 1: rename its output (see chain_b.py)
+        # before anything reads the frame.
+        to_plot, chain_b_multiplier = normalize_chain_b(
+            to_plot, self._read_param_fast("demodulation_multiplier_b", 1)
+        )
 
         lock_value, params = self._derive_lock_and_plot_params(to_plot)
+        params["chain_b_multiplier"] = chain_b_multiplier
 
         # Decide what detail level to build at. When every connected
         # websocket subscriber only needs a summary frame (the common case
@@ -3365,6 +3395,11 @@ class DeviceSession:
             # control_mean_v/control_std_v.
             "monitor_mean_v": control_metrics["monitor_mean_v"],
             "monitor_std_v": control_metrics["monitor_std_v"],
+            # Mean/std of chain B demodulated at a harmonic (V; 2f servers with
+            # fast_b_input = 1), same cadence/nullability. At DC chain B is the
+            # monitor above and these stay null.
+            "chain_b_mean_v": control_metrics["chain_b_mean_v"],
+            "chain_b_std_v": control_metrics["chain_b_std_v"],
             # Error-signal std (error plot-units, a.u.), the PDH discriminator
             # slope from the last auto-lock scan (a.u./MHz), and the derived
             # in-loop lock error (MHz = error_std_v / slope). lock_error_mhz is
@@ -3531,6 +3566,7 @@ class DeviceSession:
             # The *true* monitor (None if the device has no monitor signal), not
             # last_plot_data[1] which is monitor_or_error_signal_2.
             monitor_trace_raw = self.plot_state.last_monitor_signal
+            chain_b_trace_raw = getattr(self.plot_state, "last_chain_b_signal", None)
             frame_id = int(self.plot_state.last_unlocked_frame_id)
             acquired_at = self.plot_state.last_unlocked_trace_at
         if error_trace_raw is None:
@@ -3544,7 +3580,12 @@ class DeviceSession:
             else None
         )
         self._note_frame_for_acquisition(
-            error_trace, plot_data, monitor_trace_raw, frame_id, acquired_at
+            error_trace,
+            plot_data,
+            monitor_trace_raw,
+            frame_id,
+            acquired_at,
+            chain_b_raw=chain_b_trace_raw,
         )
         return error_trace, monitor_trace, frame_id, acquired_at
 

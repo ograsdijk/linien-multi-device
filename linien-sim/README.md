@@ -49,6 +49,17 @@ If you want to skip auth hash checking for local testing:
 linien-sim --no-auth
 ```
 
+To simulate a 2f server (linien-server `2.1.0+2f`), where chain B can read FAST IN 1
+(`fast_b_input = 1`) and demodulate it at 1f–5f or pass its DC level (multiplier 0):
+
+```powershell
+linien-sim --fast-b-mux
+```
+
+Chain B then sends `secondary_demod_signal` in place of `monitor_signal`. Its
+harmonics use the same rough approximation as dual-channel chain B; the DC level is
+the monitor model scaled by cos(phase).
+
 ## Connect From Linien Web
 
 Add a normal device in the web UI:

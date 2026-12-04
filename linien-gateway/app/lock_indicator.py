@@ -39,6 +39,10 @@ def _as_int(value: Any, default: int) -> int:
     except (TypeError, ValueError):
         return default
 
+
+MONITOR_SOURCES = ("monitor", "chain_b")
+
+
 @dataclass
 class LockIndicatorConfig:
     enabled: bool = True
@@ -56,6 +60,10 @@ class LockIndicatorConfig:
     use_monitor: bool = False
     monitor_mode: str = "locked_above"  # locked_above | locked_below
     monitor_threshold_v: float = 0.0
+    # What the monitor check reads: the monitor signal, or chain B demodulated at
+    # a harmonic (2f server, fast_b_input = 1) -- e.g. a 2f lock indicator on a
+    # photodiode shared with other lasers. Chain B at DC already is the monitor.
+    monitor_source: str = "monitor"  # monitor | chain_b
 
     @classmethod
     def from_mapping(cls, payload: Mapping[str, Any] | None) -> "LockIndicatorConfig":
@@ -64,6 +72,8 @@ class LockIndicatorConfig:
             return defaults
         mode_raw = str(payload.get("monitor_mode", defaults.monitor_mode)).strip().lower()
         monitor_mode = mode_raw if mode_raw in {"locked_above", "locked_below"} else defaults.monitor_mode
+        source_raw = str(payload.get("monitor_source", defaults.monitor_source)).strip().lower()
+        monitor_source = source_raw if source_raw in MONITOR_SOURCES else defaults.monitor_source
         return cls(
             enabled=_as_bool(payload.get("enabled"), defaults.enabled),
             bad_hold_s=max(0.05, _as_float(payload.get("bad_hold_s"), defaults.bad_hold_s)),
@@ -107,6 +117,7 @@ class LockIndicatorConfig:
                 payload.get("monitor_threshold_v"),
                 defaults.monitor_threshold_v,
             ),
+            monitor_source=monitor_source,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -120,6 +131,10 @@ class LockIndicatorMetrics:
 
     control_stuck_s: float = 0.0
     control_rail_s: float = 0.0
+    # The monitor check is set to chain B but the frame has no demodulated chain B
+    # (Demod B at DC, chain B not on FAST IN 1, stock server): the check is skipped
+    # rather than failed, so auto-relock does not relock a laser that is locked.
+    monitor_check_skipped: bool = False
 
 
 class LockIndicatorEvaluator:
@@ -214,7 +229,13 @@ class LockIndicatorEvaluator:
         # source signal was absent from the frame (see compute_signal_stats).
         error_present = stats.error_std_v is not None
         control_present = stats.control_mean_v is not None
-        monitor_present = stats.monitor_mean_v is not None
+        if cfg.monitor_source == "chain_b":
+            monitor_value = stats.chain_b_mean_v
+            monitor_name = "chain_b"
+        else:
+            monitor_value = stats.monitor_mean_v
+            monitor_name = "monitor"
+        monitor_present = monitor_value is not None
 
         bad_reasons: list[str] = []
         hard_fail = False
@@ -261,14 +282,16 @@ class LockIndicatorEvaluator:
                     bad_reasons.append("error_std_too_high")
 
         if cfg.use_monitor:
-            if not monitor_present:
-                bad_reasons.append("missing_monitor_signal")
+            if not monitor_present and monitor_name == "chain_b":
+                metrics.monitor_check_skipped = True
+            elif not monitor_present:
+                bad_reasons.append(f"missing_{monitor_name}_signal")
             elif cfg.monitor_mode == "locked_above":
-                if stats.monitor_mean_v < float(cfg.monitor_threshold_v):
-                    bad_reasons.append("monitor_below_threshold")
+                if monitor_value < float(cfg.monitor_threshold_v):
+                    bad_reasons.append(f"{monitor_name}_below_threshold")
             else:
-                if stats.monitor_mean_v > float(cfg.monitor_threshold_v):
-                    bad_reasons.append("monitor_above_threshold")
+                if monitor_value > float(cfg.monitor_threshold_v):
+                    bad_reasons.append(f"{monitor_name}_above_threshold")
 
         self._metrics = metrics
         self._reasons = bad_reasons

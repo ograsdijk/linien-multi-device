@@ -20,6 +20,7 @@ const DEFAULT_LOCK_INDICATOR_CONFIG: LockIndicatorConfig = {
   use_monitor: false,
   monitor_mode: 'locked_above',
   monitor_threshold_v: 0.0,
+  monitor_source: 'monitor',
 };
 
 type LockIndicatorPanelProps = {
@@ -84,6 +85,12 @@ export const LockIndicatorPanel = memo(function LockIndicatorPanel({
         state={lockIndicatorState}
         {lockIndicatorReason ? ` | reason=${lockIndicatorReason}` : ''}
       </Text>
+      {snapshot?.metrics?.monitor_check_skipped ? (
+        <Text size="xs" c="orange">
+          Monitor check skipped: it reads chain B, but chain B is not demodulated (Demod B at DC,
+          or chain B not on FAST IN 1).
+        </Text>
+      ) : null}
       <Switch
         label="Enable lock indicator"
         checked={draft.enabled}
@@ -197,6 +204,22 @@ export const LockIndicatorPanel = memo(function LockIndicatorPanel({
         label="Use monitor checks"
         checked={draft.use_monitor}
         onChange={(event) => updateField('use_monitor', event.currentTarget.checked)}
+      />
+      <Select
+        label="Monitor check reads"
+        description="Chain B: chain B demodulated at a harmonic (e.g. 2f) on a 2f server with chain B on FAST IN 1"
+        data={[
+          { value: 'monitor', label: 'Monitor signal' },
+          { value: 'chain_b', label: 'Chain B (demodulated)' },
+        ]}
+        value={draft.monitor_source ?? 'monitor'}
+        onChange={(value) =>
+          updateField(
+            'monitor_source',
+            (value as LockIndicatorConfig['monitor_source']) ?? 'monitor'
+          )
+        }
+        disabled={!draft.use_monitor}
       />
       <Group grow>
         <Select

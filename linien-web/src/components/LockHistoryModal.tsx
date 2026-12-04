@@ -30,6 +30,7 @@ import {
   historyQuery,
   lockMarkers,
   orderSettings,
+  secondaryTraceLabel,
   verificationDisplay,
   type HistoryFilters,
   type LockAcquisitionRecord,
@@ -545,12 +546,14 @@ export function LockHistoryModal({ opened, initialDeviceKey, devices, onClose }:
                     x={traceX}
                     error={traceY}
                     monitor={record.secondary_trace_y ?? null}
-                    monitorLabel={record.secondary_trace_role === 'monitor' ? 'Monitor' : 'Error B'}
+                    monitorLabel={secondaryTraceLabel(record)}
                     live={live}
                     markers={markers?.markers}
                   />
                   <Text size="xs" c="dimmed">
-                    Blue: error signal (left axis). Grey: monitor (right axis). {markers?.legend} Drag across
+                    Blue: error signal (left axis).
+                    {record.secondary_trace_y ? ` Grey: ${secondaryTraceLabel(record)} (right axis).` : ''}{' '}
+                    {markers?.legend} Drag across
                     the plot to zoom, double-click to reset.
                   </Text>
                 </>

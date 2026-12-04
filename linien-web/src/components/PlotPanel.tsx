@@ -28,6 +28,7 @@ import {
   padYRange,
   visibleYExtent,
   refreshThemeCache,
+  seriesLabel,
   sweepIndexToVoltage,
   toFinite,
   toRgba,
@@ -111,6 +112,9 @@ export const PlotPanel = forwardRef<PlotPanelHandle, PlotPanelProps>(function Pl
   // Latest computed lockAxis -- detect transitions to update axis
   // label + force a recalcAxes redraw exactly once per transition.
   const lastLockAxisRef = useRef<boolean | null>(null);
+  // chain_b_multiplier the legend labels were last set for; undefined = the
+  // chart's initial labels (reset whenever the chart is rebuilt).
+  const lastChainBRef = useRef<number | null | undefined>(undefined);
 
   // Track props in refs so applyFrameInternal can read latest values
   // without re-binding the imperative handle.
@@ -329,6 +333,7 @@ export const PlotPanel = forwardRef<PlotPanelHandle, PlotPanelProps>(function Pl
       error_signal_1: false,
       error_signal_2: false,
       monitor_signal: false,
+      chain_b_signal: false,
       signal_strength_a_upper: false,
       signal_strength_a_lower: false,
       signal_strength_b_upper: false,
@@ -340,11 +345,13 @@ export const PlotPanel = forwardRef<PlotPanelHandle, PlotPanelProps>(function Pl
       desiredVisibility.control_signal_history = true;
       desiredVisibility.slow_history = true;
       desiredVisibility.monitor_signal_history = true;
+      desiredVisibility.chain_b_signal = true;
     } else {
       desiredVisibility.combined_error = !dual;
       desiredVisibility.error_signal_1 = dual;
       desiredVisibility.error_signal_2 = dual;
       desiredVisibility.monitor_signal = true;
+      desiredVisibility.chain_b_signal = true;
       desiredVisibility.signal_strength_a_upper = true;
       desiredVisibility.signal_strength_a_lower = true;
       desiredVisibility.signal_strength_b_upper = true;
@@ -419,6 +426,18 @@ export const PlotPanel = forwardRef<PlotPanelHandle, PlotPanelProps>(function Pl
       if (yChanged) {
         uplot.setScale('y', { min: padded.yMin, max: padded.yMax });
         lastAppliedYRef.current = { min: padded.yMin, max: padded.yMax };
+      }
+      const chainB = frame.chain_b_multiplier ?? null;
+      if (chainB !== lastChainBRef.current) {
+        // Relabel the legend for the chain B setting: "monitor (DC)", "chain B (2f)".
+        lastChainBRef.current = chainB;
+        const rows = uplot.root.querySelectorAll<HTMLElement>('.u-legend .u-series');
+        SERIES_KEYS.forEach((key, idx) => {
+          const text = seriesLabel(key, chainB);
+          uplot.series[idx + 1].label = text;
+          const label = rows[idx + 1]?.querySelector<HTMLElement>('.u-label');
+          if (label) label.textContent = text;
+        });
       }
       if (visibilityChanged) {
         const rows = uplot.root.querySelectorAll<HTMLElement>('.u-legend .u-series');
@@ -667,6 +686,7 @@ export const PlotPanel = forwardRef<PlotPanelHandle, PlotPanelProps>(function Pl
       ...seriesBuffersRef.current,
     ] as unknown as PlotData;
     uplotRef.current = new uPlot(opts, initialData, container);
+    lastChainBRef.current = undefined;
     uplotRef.current.setScale('x', { min: 0, max: N_POINTS - 1 });
     uplotRef.current.setScale('y', { min: -1, max: 1 });
     uplotRef.current.setData(initialData, false);

@@ -519,6 +519,37 @@ def test_an_accepted_lock_records_its_post_lock_signals():
     assert session._post_lock_capture is None
 
 
+def test_post_lock_keeps_chain_b_on_a_2f_server():
+    from app.chain_b import normalize_chain_b
+    from app.signal_stats import compute_signal_stats
+
+    session, postgres = _session()
+    acquisition = session._open_acquisition("manual_lock")
+    acquisition.mark_lock_command(True, at=time.time())
+    session._begin_post_lock_capture(acquisition)
+
+    now = float(acquisition.lock_command_at)
+    to_plot, _ = normalize_chain_b(
+        {
+            "error_signal": np.zeros(2048),
+            "control_signal": np.full(2048, 0.3 * ADC_SCALE),
+            "secondary_demod_signal": np.full(2048, 0.05 * ADC_SCALE),
+            "secondary_demod_signal_quadrature": np.zeros(2048),
+        },
+        2,
+    )
+    stats = compute_signal_stats(to_plot)
+    with session._state_lock:
+        session._observe_post_lock(now + 0.1, True, stats, to_plot)
+        done = session._observe_post_lock(now + 11.0, True, stats, to_plot)
+    session._finish_post_lock_capture(None, only=done)
+
+    post_lock = postgres.rows[-1]["post_lock"]
+    assert post_lock["frames"][0]["chain_b_mean_v"] == pytest.approx(0.05)
+    assert post_lock["frames"][0]["monitor_mean_v"] is None
+    assert post_lock["first_locked_frame"]["chain_b_v"][0] == pytest.approx(0.05)
+
+
 def test_a_new_attempt_closes_the_previous_post_lock_capture():
     session, postgres = _session()
     first = session._open_acquisition("manual_lock")

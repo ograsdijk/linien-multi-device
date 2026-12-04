@@ -205,6 +205,7 @@ def encode_plot_frame_binary(frame: Dict[str, Any]) -> bytes:
         "type": "plot_frame",
         "lock": bool(frame.get("lock")),
         "dual_channel": bool(frame.get("dual_channel")),
+        "chain_b_multiplier": frame.get("chain_b_multiplier"),
         "lock_indicator": frame.get("lock_indicator"),
         "signal_stats": frame.get("signal_stats"),
         "discriminator_slope_v_per_mhz": frame.get("discriminator_slope_v_per_mhz"),

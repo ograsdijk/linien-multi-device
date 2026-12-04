@@ -39,6 +39,8 @@ LINIEN_CONFIG_PARAMETERS: tuple[str, ...] = (
     "invert_b",
     # Error-signal combination
     "dual_channel",
+    # 2f servers only: chain B reads FAST IN 1 (listed under `missing` on stock)
+    "fast_b_input",
     "channel_mixing",
     "offset_a",
     "offset_b",

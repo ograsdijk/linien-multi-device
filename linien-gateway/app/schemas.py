@@ -450,6 +450,9 @@ class LockIndicatorConfig(BaseModel):
     use_monitor: bool = False
     monitor_mode: Literal["locked_above", "locked_below"] = "locked_above"
     monitor_threshold_v: float = 0.0
+    # monitor: the monitor signal; chain_b: chain B demodulated at a harmonic
+    # (2f server with chain B on FAST IN 1).
+    monitor_source: Literal["monitor", "chain_b"] = "monitor"
 
     @model_validator(mode="after")
     def _validate_error_std_bounds(self):

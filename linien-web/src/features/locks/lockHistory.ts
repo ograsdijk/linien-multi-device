@@ -76,6 +76,9 @@ export type PostLockFrame = {
   error_mean_abs_v: number | null;
   monitor_mean_v: number | null;
   monitor_std_v: number | null;
+  // 2f servers: chain B demodulated at a harmonic (absent on older records).
+  chain_b_mean_v?: number | null;
+  chain_b_std_v?: number | null;
 };
 
 export type PostLock = {
@@ -348,6 +351,23 @@ export type LockMarkers = {
 
 const num = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) ? value : null;
+
+/**
+ * What the record's second trace is: the monitor, chain B demodulated at a
+ * harmonic (2f server; the harmonic comes from the record's Linien settings),
+ * or error signal 2 (dual channel).
+ */
+export const secondaryTraceLabel = (
+  record: Pick<LockAcquisitionRecord, 'secondary_trace_role' | 'linien_config'>,
+): string => {
+  if (record.secondary_trace_role === 'monitor') return 'Monitor';
+  if (record.secondary_trace_role === 'chain_b') {
+    const params = (record.linien_config?.parameters ?? {}) as Record<string, unknown>;
+    const harmonic = num(params.demodulation_multiplier_b);
+    return harmonic !== null && harmonic >= 1 ? `Chain B (${harmonic}f)` : 'Chain B';
+  }
+  return 'Error B';
+};
 
 const mV = (volts: number): string => `${Number((Math.abs(volts) * 1000).toFixed(1))} mV`;
 const V = (volts: number): string => `${Number(volts.toFixed(4))} V`;

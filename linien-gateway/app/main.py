@@ -488,8 +488,20 @@ def _publish_config_update(device_key: str, config_name: str, value: dict) -> No
     )
 
 
+def _storable_config(config_name: str, normalized: dict) -> dict:
+    """What is written to disk. The lock indicator's monitor_source is left out
+    while it is the default, so gateways older than the chain B monitor source
+    (whose schema forbids unknown keys) keep loading and saving the block."""
+    if (
+        config_name == CONFIG_LOCK_INDICATOR
+        and normalized.get("monitor_source", "monitor") == "monitor"
+    ):
+        normalized = {k: v for k, v in normalized.items() if k != "monitor_source"}
+    return normalized
+
+
 def _persist_config_block(device: Device, config_name: str, value: dict) -> None:
-    normalized = _normalize_config_payload(config_name, value)
+    normalized = _storable_config(config_name, _normalize_config_payload(config_name, value))
     parameters = device.parameters if isinstance(device.parameters, dict) else {}
     parameters[config_name] = normalized
     device.parameters = parameters
@@ -577,7 +589,9 @@ def _seed_config_store_from_device(device: Device) -> None:
                     config_name,
                 )
                 continue
-            device_config_store.set_config(device.key, config_name, normalized)
+            device_config_store.set_config(
+                device.key, config_name, _storable_config(config_name, normalized)
+            )
 
 
 def _normalize_config_payload(config_name: str, value: dict) -> dict:

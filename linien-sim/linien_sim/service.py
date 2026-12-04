@@ -40,9 +40,10 @@ class VirtualLinienControlService(rpyc.Service):
         linewidth_v: float | None = None,
         fsr_hz: float | None = None,
         jitter_v: float | None = None,
+        fast_b_mux: bool = False,
     ) -> None:
         super().__init__()
-        self.parameters = SimParameters()
+        self.parameters = SimParameters(fast_b_mux=fast_b_mux)
         self.model = VirtualPdhModel(seed=seed)
         if linewidth_hz is not None:
             self.model.set_linewidth_hz(linewidth_hz)

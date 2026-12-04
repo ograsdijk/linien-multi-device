@@ -208,6 +208,9 @@ export type LockIndicatorConfig = {
   use_monitor: boolean;
   monitor_mode: 'locked_above' | 'locked_below';
   monitor_threshold_v: number;
+  // What the monitor check reads: the monitor, or chain B demodulated at a
+  // harmonic (2f server with chain B on FAST IN 1). Older gateways omit it.
+  monitor_source?: 'monitor' | 'chain_b';
 };
 
 // Raw per-frame signal statistics (null when the source signal is absent or
@@ -219,6 +222,9 @@ export type SignalStats = {
   error_std_v?: number | null;
   error_mean_abs_v?: number | null;
   monitor_mean_v?: number | null;
+  monitor_std_v?: number | null;
+  chain_b_mean_v?: number | null;
+  chain_b_std_v?: number | null;
 };
 
 export type LockIndicatorSnapshot = {
@@ -228,6 +234,8 @@ export type LockIndicatorSnapshot = {
   metrics: {
     control_stuck_s: number;
     control_rail_s: number;
+    // Monitor check set to chain B, but no demodulated chain B in the frame.
+    monitor_check_skipped?: boolean;
   };
   last_transition_at?: number | null;
 };
@@ -236,6 +244,9 @@ export type PlotFrame = {
   type: 'plot_frame';
   lock: boolean;
   dual_channel: boolean;
+  // Chain B's demodulation multiplier when it reads FAST IN 1 on a 2f server
+  // (0 = DC, shown as the monitor); null/absent with stock routing.
+  chain_b_multiplier?: number | null;
   // Series values may arrive as Array<number | null> (JSON path, with
   // nulls for missing samples) or Float32Array (binary path, with
   // NaN for missing samples). PlotPanel/OverviewPlotPanel's

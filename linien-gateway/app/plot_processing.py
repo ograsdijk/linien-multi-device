@@ -16,6 +16,7 @@ from linien_common.common import (
     update_signal_history,
 )
 
+from .chain_b import CHAIN_B_QUADRATURE, CHAIN_B_SIGNAL
 from .signal_stats import ADC_SCALE as V  # single source of truth for ADC counts/volt
 
 # Source of truth for the series keys that `build_plot_frame` populates when
@@ -29,6 +30,8 @@ SUMMARY_SERIES_KEYS: frozenset[str] = frozenset(
         "error_signal_1",
         "error_signal_2",
         "monitor_signal",
+        # Chain B demodulating FAST IN 1 at 1f..5f on a 2f server (see chain_b.py).
+        CHAIN_B_SIGNAL,
         # Locked-state history traces surfaced in the overview and group-tab
         # plots. build_plot_frame emits these on the summary path too, so they
         # must survive filter_plot_frame when a full frame is stripped for a
@@ -64,6 +67,9 @@ class PlotState:
     # when the device has no monitor (e.g. channel B carries error_signal_2). Distinct
     # from last_plot_data[1] (= monitor_or_error_signal_2, which can be a 2nd error signal).
     last_monitor_signal: Optional[np.ndarray] = None
+    # Chain B demodulated at a harmonic (2f server, fast_b_input = 1); None otherwise.
+    # When set it is last_plot_data[1], and lock records label it chain_b.
+    last_chain_b_signal: Optional[np.ndarray] = None
     last_unlocked_trace_at: float | None = None
     # Monotonically increasing per-device identity for each stored unlocked
     # trace (1-based; 0 = none stored yet). Incremented alongside
@@ -293,6 +299,9 @@ def build_plot_frame(
                 series["combined_error"] = (error_signal / V).astype(np.float64)
             if control_signal is not None:
                 series["control_signal"] = (control_signal / V).astype(np.float64)
+            chain_b = to_plot.get(CHAIN_B_SIGNAL)
+            if chain_b is not None:
+                series[CHAIN_B_SIGNAL] = (chain_b / V).astype(np.float64)
 
         if build_series:
             # control_signal_history and monitor_signal_history are emitted on
@@ -353,8 +362,13 @@ def build_plot_frame(
         monitor_signal = to_plot.get("monitor_signal")
         error_signal_1 = to_plot.get("error_signal_1")
         error_signal_2 = to_plot.get("error_signal_2")
-        monitor_or_error_signal_2 = (
-            error_signal_2 if error_signal_2 is not None else monitor_signal
+        chain_b = to_plot.get(CHAIN_B_SIGNAL)
+        # Second input trace: error signal 2 (dual channel), the monitor, or chain B
+        # demodulating FAST IN 1 (2f server). Only dual channel mixes it into the
+        # combined error signal.
+        monitor_or_error_signal_2 = next(
+            (s for s in (error_signal_2, monitor_signal, chain_b) if s is not None),
+            None,
         )
         if error_signal_1 is None or monitor_or_error_signal_2 is None:
             return None
@@ -375,6 +389,7 @@ def build_plot_frame(
         # auto-lock can do a transmission/reflection level check on it, rather than on
         # monitor_or_error_signal_2 (which is error_signal_2 on dual-error devices).
         state.last_monitor_signal = monitor_signal
+        state.last_chain_b_signal = chain_b
         state.last_unlocked_trace_at = time.time()
         state.last_unlocked_frame_id += 1
         state.recent_unlocked_traces.append((state.last_unlocked_frame_id, combined_error))
@@ -390,12 +405,16 @@ def build_plot_frame(
                 series["error_signal_2"] = (error_signal_2 / V).astype(np.float64)
             if monitor_signal is not None:
                 series["monitor_signal"] = (monitor_signal / V).astype(np.float64)
+            if chain_b is not None:
+                series[CHAIN_B_SIGNAL] = (chain_b / V).astype(np.float64)
 
         modulation_frequency = float(params.get("modulation_frequency", 0))
         pid_only_mode = bool(params.get("pid_only_mode"))
         if build_series and full_detail and modulation_frequency != 0 and not pid_only_mode:
             error_1_quadrature = to_plot.get("error_signal_1_quadrature")
             error_2_quadrature = to_plot.get("error_signal_2_quadrature")
+            if error_2_quadrature is None:
+                error_2_quadrature = to_plot.get(CHAIN_B_QUADRATURE)
 
             if error_1_quadrature is not None and error_signal_1 is not None:
                 upper, lower, max_strength = signal_strength_band(
@@ -429,6 +448,9 @@ def build_plot_frame(
         "type": "plot_frame",
         "lock": lock,
         "dual_channel": bool(params.get("dual_channel")),
+        # Chain B's multiplier when it demodulates FAST IN 1 (0 = DC, shown as the
+        # monitor), else None; lets the UI label the trace.
+        "chain_b_multiplier": params.get("chain_b_multiplier"),
         "series": series,
         "signal_power": {
             "channel1": signal_power1,
