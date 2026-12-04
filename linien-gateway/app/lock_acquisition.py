@@ -28,8 +28,12 @@ from typing import Any, Iterator
 
 import numpy as np
 
+from .lock_failure import classify_failure
+
 # Bumped whenever the meaning of a stored field changes.
-ACQUISITION_RECORD_VERSION = 1
+# 2: trace_x is no longer stored when it is reconstructed from the sweep (the
+#    read API rebuilds it); failure_kind is recorded.
+ACQUISITION_RECORD_VERSION = 2
 
 LOCK_SOURCES = ("manual_lock", "auto_lock_scan", "staged_autolock", "auto_relock")
 LOCK_COMMAND_STATUSES = ("not_sent", "accepted", "rejected")
@@ -128,6 +132,8 @@ class LockAcquisition:
     lock_command_status: str = "not_sent"
     failure_stage: str | None = None
     failure_reason: str | None = None
+    # Short stable code for the failure (lock_failure.FAILURE_KINDS).
+    failure_kind: str | None = None
     refinement: dict[str, Any] | None = None
     # Raw Linien configuration (see linien_config.build_linien_config).
     linien_config: dict[str, Any] | None = None
@@ -204,6 +210,25 @@ class LockAcquisition:
         if self.failure_stage is None:
             self.failure_stage = self.stage
             self.failure_reason = str(exc) or type(exc).__name__
+            self.failure_kind = classify_failure(
+                stage=self.failure_stage,
+                reason=self.failure_reason,
+                exc=exc if isinstance(exc, BaseException) else None,
+                refinement=getattr(exc, "refinement", None),
+                lock_command_status=self.lock_command_status,
+            )
+
+    def resolved_failure_kind(self) -> str | None:
+        """failure_kind as recorded: also set for a rejected lock command
+        that was not raised as an exception."""
+        if self.failure_kind is not None:
+            return self.failure_kind
+        return classify_failure(
+            stage=self.failure_stage,
+            reason=self.failure_reason,
+            refinement=self.refinement,
+            lock_command_status=self.lock_command_status,
+        )
 
     def claim_record(self) -> bool:
         """True exactly once: guards against writing one attempt twice."""

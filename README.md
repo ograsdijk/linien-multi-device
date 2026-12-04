@@ -419,7 +419,11 @@ One record per attempt, on each of the four acquisition paths:
 
 Failed attempts are recorded too (failed detection, aborted refinement, rejected lock
 command, no usable trace), with `failure_stage` (`trace_capture`, `detection`,
-`refinement`, `lock_command`) and `failure_reason`.
+`refinement`, `lock_command`), `failure_reason` (the full message, with its numbers) and
+`failure_kind`, a short code to count and filter on: `no_trace`, `no_signal`,
+`no_crossing`, `wrong_slope`, `monitor_rejected`, `identity_changed`, `drifting`,
+`geometry_not_applied`, `refinement_refused`, `lock_rejected`, `disconnected` or `other`
+(`linien-gateway/app/lock_failure.py` maps the messages to these).
 
 Not recorded:
 
@@ -499,7 +503,7 @@ sweep geometry of that same sweep:
 |---|---|
 | `trace_y` | Combined error signal Linien locks on (`trace_y_role = "combined_error"`), in plot volts: ADC counts / 8192. |
 | `secondary_trace_y` | The second input, with `secondary_trace_role`: `monitor` (photodiode), `error_signal_2` (dual-channel mode: a second demodulated error signal, **not** a monitor), or `chain_b` (2f server with chain B on FAST IN 1, demodulated at the harmonic in `linien_config.parameters.demodulation_multiplier_b`; at DC chain B is stored as `monitor`). |
-| `trace_x` | Sweep axis. `trace_x_source = "reconstructed_from_sweep"`: volts, sample *k* of *n* at `sweep_center_v − sweep_amplitude_v + 2·sweep_amplitude_v·k/(n−1)`. The board does not report per-sample sweep voltages; this is the same mapping the auto-lock uses to command a lock point, so it is validated by every auto-lock that lands on target. `sample_index` (units `sample`) when the geometry is unknown or the sweep is paused. |
+| `trace_x` | Sweep axis. **Not stored since record version 2** (it is computed, and was a third of the table): the column is `NULL` and the read API rebuilds it from the geometry below, so API records still carry it. Records of version 1 keep the stored axis. `trace_x_source = "reconstructed_from_sweep"`: volts, sample *k* of *n* at `sweep_center_v − sweep_amplitude_v + 2·sweep_amplitude_v·k/(n−1)`. The board does not report per-sample sweep voltages; this is the same mapping the auto-lock uses to command a lock point, so it is validated by every auto-lock that lands on target. `sample_index` (units `sample`) when the geometry is unknown or the sweep is paused. |
 | `sweep_center_v`, `sweep_amplitude_v` | The geometry of the stored trace, read back from the device right after the trace was copied (`trace_meta.geometry_read_at`). |
 | `trace_meta` (JSONB) | `purpose`, `detector`, `frame_id`, `frame_processed_at` (gateway processing time, not board acquisition time), `trace_age_at_attempt_s`, `n_samples`, `secondary_n_samples`, `secondary_length_mismatch`, `dual_channel`, `channel_mixing`, `sweep_paused`, `x_axis_source`, `x_axis_model`, `y_scale`. |
 
@@ -582,7 +586,13 @@ Everything lives in one PostgreSQL schema, `linien` by default (configurable in 
 `Postgres` settings as `db_schema`):
 
 - `linien.pdh_lock_results`: one row per attempt, primary key `lock_acquisition_id`.
-- `linien.pdh_lock_schema`: a single row holding `schema_version` (currently 1).
+- `linien.pdh_lock_schema`: a single row holding `schema_version` (currently 3).
+- `linien.pdh_lock_results_flat`: a view with one row per attempt and the commonly
+  queried values pulled out of the JSON columns (post-lock locked fraction and
+  control drift, slope method and carrier-fit width, demodulation harmonics,
+  refinement outcome, trace purpose and age, ...). It is derived, so it always agrees
+  with the JSON, old rows included. The gateway recreates it on every schema check
+  (`FLAT_VIEW_COLUMNS` in `manual_lock_postgres.py`); columns may only be appended.
 
 Two ways to create them, with identical results:
 
@@ -602,10 +612,13 @@ python -c "from app.manual_lock_postgres import render_init_sql; open('../docker
 ```
 
 **The gateway never alters an existing table, except by a known additive upgrade.**
-The current schema is version 2. A version-1 table whose columns are exactly version 1's
-is upgraded in place on the gateway's first connection: the two post-lock columns are
-added and `schema_version` set to 2, in one transaction; existing rows are kept, with
-the new columns `NULL`. Any other case (no version row, an unknown `schema_version`, or
+The current schema is version 3. An older table whose columns are exactly its version's
+is upgraded in place on the gateway's first connection, in one transaction: version 1
+gains the two post-lock columns (2), then `failure_kind` (3), which is filled in for
+the failures already recorded, from their stored `failure_reason`. Other existing rows
+are kept, with the new columns `NULL`. A gateway older than the table refuses to write
+to it (records wait in its spool), so rolling the gateway back past an upgrade stops
+recording until it is updated again. Any other case (no version row, an unknown `schema_version`, or
 a column set that doesn't match its version) is reported as `schema_ok: false` with the
 reason in the Postgres status; nothing is written, and the records wait in the spool.
 
@@ -709,11 +722,29 @@ SELECT attempt_started_at, discriminator_slope_v_per_mhz, slope_error_v_per_swee
 FROM linien.pdh_lock_results
 WHERE verification_status = 'verified' AND device_key = 'laser-a';
 
--- One acquisition's trace as (x, y) pairs
-SELECT x, y
+-- One acquisition's trace as (x, y) pairs. trace_x is not stored since record
+-- version 2: compute it from the geometry (sample k of n, k from 1 here).
+SELECT COALESCE(trace_x[k],
+                sweep_center_v - sweep_amplitude_v
+                + 2 * sweep_amplitude_v * (k - 1) / (cardinality(trace_y) - 1)) AS x,
+       y
 FROM linien.pdh_lock_results,
-     unnest(trace_x, trace_y) AS t(x, y)
-WHERE lock_acquisition_id = '7f0c1a52-5d0e-4b8e-9a51-3f7d2c4c9e10';
+     unnest(trace_y) WITH ORDINALITY AS t(y, k)
+WHERE lock_acquisition_id = '7f0c1a52-5d0e-4b8e-9a51-3f7d2c4c9e10'
+ORDER BY k;
+
+-- Why attempts failed, per laser
+SELECT laser_name, failure_kind, count(*)
+FROM linien.pdh_lock_results
+WHERE failure_kind IS NOT NULL
+GROUP BY 1, 2 ORDER BY 1, 3 DESC;
+
+-- Lock quality in the first 10 s after locking, from the flat view
+SELECT laser_name, count(*), avg(post_lock_locked_fraction),
+       avg(abs(post_lock_control_drift_v)), avg(carrier_width_samples)
+FROM linien.pdh_lock_results_flat
+WHERE lock_command_status = 'accepted'
+GROUP BY 1;
 
 -- Acquisitions without a usable trace, and why
 SELECT lock_source, trace_unavailable_reason, count(*)

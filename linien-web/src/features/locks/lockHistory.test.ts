@@ -115,6 +115,23 @@ describe('exportRecord and describeAttempt', () => {
       "Lock command accepted 80 ms after start. The lock indicator is off for this device, so the lock couldn't be verified.",
     );
   });
+
+  it('names the kind of failure with the stage it stopped at', () => {
+    const failed = {
+      ...record,
+      lock_command_at: null,
+      lock_command_status: 'not_sent',
+      verification_status: 'not_attempted',
+      verification_reason: null,
+      failure_stage: 'refinement',
+      failure_kind: 'no_crossing',
+      failure_reason: 'No valid crossing passed the configured thresholds.',
+    } as unknown as LockAcquisitionRecord;
+    expect(describeAttempt(failed)).toBe(
+      'Stopped at refinement (no crossing) before a lock command was sent. ' +
+        'No valid crossing passed the configured thresholds.',
+    );
+  });
 });
 
 describe('lockMarkers', () => {

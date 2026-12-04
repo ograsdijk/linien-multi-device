@@ -173,3 +173,53 @@ def test_the_read_queries_return_what_was_written(tmp_path, schema):
     assert one["trace_y"] == [0.1, None, -0.1]
     assert one["attempt_started_at"] == pytest.approx(row["attempt_started_at"], abs=1e-3)
     assert one["linien_config"]["parameters"] == {"p": None}
+
+
+def test_a_record_stores_no_x_axis_and_reads_back_with_one(tmp_path, schema):
+    """Record version 2: trace_x is NULL in the table, rebuilt by the read API."""
+    service = _service(tmp_path, schema)
+    assert service.test_connection()[0]
+    row = _full_row()
+    with psycopg.connect(DSN) as conn:
+        conn.execute(render_upsert_sql(schema), prepare_row(row))
+        stored = conn.execute(
+            f"SELECT trace_x FROM {schema}.pdh_lock_results WHERE lock_acquisition_id = %s",
+            (row["lock_acquisition_id"],),
+        ).fetchone()[0]
+
+    one = service.get_record(row["lock_acquisition_id"])
+
+    assert stored is None
+    assert one["trace_x"] == pytest.approx([-1.0, 0.0, 1.0])
+
+
+def test_the_flat_view_reads_a_failed_record(tmp_path, schema):
+    service = _service(tmp_path, schema)
+    assert service.test_connection()[0]
+    acquisition = LockAcquisition(
+        device_key="dev-1", laser_name="Laser A", lock_source="auto_lock_scan"
+    )
+    acquisition.stage = "refinement"
+    acquisition.refinement = {"attempted": True, "stages": [{}, {}], "failure_kind": "position"}
+    acquisition.fail(ValueError("No valid crossing passed the configured thresholds."))
+    acquisition.post_lock = {"summary": {"locked_fraction": 0.5}, "end_reason": "window_elapsed"}
+    acquisition.linien_config = {
+        "parameters": {"demodulation_multiplier_b": 2.0, "fast_b_input": 1, "dual_channel": False},
+        "gateway": {"lock_indicator": {"enabled": False}},
+    }
+    row = build_acquisition_row(acquisition)
+    with psycopg.connect(DSN) as conn:
+        conn.execute(render_upsert_sql(schema), prepare_row(row))
+        flat = conn.execute(
+            f"SELECT failure_kind, refinement_attempted, refinement_stage_count, "
+            f"refinement_failure_kind, post_lock_locked_fraction, post_lock_end_reason, "
+            f"demodulation_multiplier_b, fast_b_input, dual_channel, lock_indicator_enabled, "
+            f"carrier_under_resolved, slope_method "
+            f"FROM {schema}.pdh_lock_results_flat WHERE lock_acquisition_id = %s",
+            (row["lock_acquisition_id"],),
+        ).fetchone()
+
+    assert flat == (
+        "no_crossing", True, 2, "position", 0.5, "window_elapsed",
+        2, 1, False, False, False, None,
+    )

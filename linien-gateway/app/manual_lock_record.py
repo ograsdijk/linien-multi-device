@@ -27,6 +27,30 @@ X_AXIS_MODEL = (
 )
 
 
+# trace_x sources that are computed, not measured: not stored, rebuilt on read.
+RECONSTRUCTED_X_SOURCES = frozenset({"reconstructed_from_sweep", "sample_index"})
+
+
+def rebuild_trace_x(record: Mapping[str, Any]) -> list[float] | None:
+    """The x axis of a stored record whose trace_x was not stored.
+
+    The inverse of the write path: the same mapping (_build_trace_x) from
+    the stored sweep geometry and trace length, so a record reads back exactly
+    as it did when trace_x was still stored.
+    """
+    source = record.get("trace_x_source")
+    trace_y = record.get("trace_y")
+    if source not in RECONSTRUCTED_X_SOURCES or not trace_y:
+        return None
+    values, _units, rebuilt_source = _build_trace_x(
+        len(trace_y),
+        _to_float(record.get("sweep_center_v")),
+        _to_float(record.get("sweep_amplitude_v")),
+        sweep_paused=source == "sample_index",
+    )
+    return values if rebuilt_source == source else None
+
+
 def modulation_raw_to_hz(modulation_raw: float) -> float:
     """Convert a raw ``modulation_frequency`` register value to Hz.
 
@@ -276,6 +300,12 @@ def build_acquisition_row(acquisition: "LockAcquisition") -> dict[str, Any]:
             **acquisition.trace_context,
         }
 
+    if row["trace_x_source"] in RECONSTRUCTED_X_SOURCES:
+        # Exactly recomputable from the stored geometry and trace length; the
+        # read API rebuilds it (rebuild_trace_x). Storing it was a third of
+        # the table.
+        row["trace_x"] = None
+
     row.update(
         {
             "lock_acquisition_id": acquisition.lock_acquisition_id,
@@ -285,6 +315,7 @@ def build_acquisition_row(acquisition: "LockAcquisition") -> dict[str, Any]:
             "lock_command_status": acquisition.lock_command_status,
             "failure_stage": acquisition.failure_stage,
             "failure_reason": acquisition.failure_reason,
+            "failure_kind": acquisition.resolved_failure_kind(),
             "trace_y_role": TRACE_ROLE_COMBINED_ERROR if row["trace_y"] else None,
             "trace_unavailable_reason": unavailable_reason,
             "trace_meta": _json_safe(trace_meta) if trace_meta is not None else None,
