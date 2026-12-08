@@ -38,6 +38,7 @@ from .device_config_store import (
     DeviceConfigStore,
 )
 from . import board_diagnostics, stuck_capture
+from . import raw_capture as raw_capture_module
 from .board_event_store import (
     DEFAULT_MAX_PER_DEVICE as BOARD_EVENT_LIMIT,
     KIND_DIAGNOSIS,
@@ -94,6 +95,7 @@ from .schemas import (
     PostgresManualLockState,
     RangeSelection,
     SimultaneousAcquireIn,
+    RawCaptureIn,
     SimultaneousStartPsd,
     SimultaneousSweepIn,
     StagedAutolockBeginRequest,
@@ -1787,6 +1789,45 @@ async def start_psd_acquisition_simultaneous(body: SimultaneousStartPsd) -> dict
         else:
             skipped[key] = outcome
     return {"started": started, "skipped": skipped}
+
+
+_raw_capture_lock = threading.Lock()
+
+
+@app.post("/api/control/raw_capture")
+def raw_capture(body: RawCaptureIn) -> dict:
+    """Record simultaneous raw error-signal blocks on locked devices.
+
+    Blocks for about 2 s per block. The devices' plot stream pauses meanwhile,
+    as during a PSD measurement; their locks are not touched.
+    """
+    keys = list(dict.fromkeys(body.device_keys))
+    _ensure_no_active_recovery(keys)
+    sessions = {}
+    for key in keys:
+        session = session_registry.get(key)
+        if session is None or session.control is None:
+            raise HTTPException(status_code=409, detail=f"{key} is not connected")
+        sessions[key] = session
+    if not _raw_capture_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="A raw capture is already running")
+    try:
+        result = raw_capture_module.capture_synchronized(
+            sessions, decimation=body.decimation, blocks=body.blocks
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    finally:
+        _raw_capture_lock.release()
+    for key in keys:
+        _emit_log(
+            level=logging.INFO,
+            source="psd",
+            code="raw_capture_done",
+            message=f"Raw capture: {body.blocks} blocks at decimation {body.decimation}",
+            device_key=key,
+        )
+    return result
 
 
 @app.post("/api/control/stop_psd_acquisition")
