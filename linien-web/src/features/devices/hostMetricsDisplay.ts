@@ -20,7 +20,7 @@ export const CPU_WARN_PERCENT = 85;
 
 export type HostMetricsSegment = {
   /** Stable identifier for tests and React keys. */
-  id: 'cpu' | 'memory' | 'disk' | 'storage' | 'vccaux' | 'uptime';
+  id: 'cpu' | 'memory' | 'disk' | 'storage' | 'journal' | 'vccaux' | 'uptime';
   text: string;
   tone: TelemetryTone;
   /** Longer form for the element's title attribute. */
@@ -131,6 +131,28 @@ export const resolveHostMetrics = (
         ? 'The board’s last test write to its SD card failed.'
         : 'The board’s SD card has stopped completing writes. Boards in this ' +
           'state usually run on for hours before the watchdog resets them.',
+    });
+  }
+
+  // Also shown only when something is wrong.
+  if (metrics.journal_stopped === true) {
+    const age = metrics.journal_age_s;
+    const state = metrics.journald_state;
+    const wchan = metrics.journald_wchan;
+    const journald =
+      typeof state === 'string'
+        ? `journald is in state ${state}${typeof wchan === 'string' ? `, waiting in ${wchan}` : ''}.`
+        : 'journald is not running.';
+    segments.push({
+      id: 'journal',
+      text:
+        typeof age === 'number' && Number.isFinite(age)
+          ? `journal stopped ${formatUptime(age)}`
+          : 'journal stopped',
+      tone: 'critical',
+      title:
+        `The board has not written its journal for a while; ${journald} ` +
+        'It is still up, so this is the time to look at it before a reset.',
     });
   }
 

@@ -56,7 +56,9 @@ export type BoardEventKind =
   | 'stuck_capture_removed'
   | 'storage_stalled'
   | 'storage_recovered'
-  | 'stuck_threads';
+  | 'stuck_threads'
+  | 'journal_stopped'
+  | 'journal_resumed';
 
 export type BoardEvent = {
   ts: number;
@@ -193,6 +195,15 @@ export type RpMetrics = {
   storage_probe_ms?: number | null;
   storage_errno?: number | null;
   storage_stalled?: boolean | null;
+  /**
+   * The journal (daemon 1.6.0+): seconds since a journal file was last
+   * written, the gateway's verdict (null for a daemon too old to look), and
+   * journald's process state and kernel wait point.
+   */
+  journal_age_s?: number | null;
+  journal_stopped?: boolean | null;
+  journald_state?: string | null;
+  journald_wchan?: string | null;
 };
 
 export type DeviceStatus = {

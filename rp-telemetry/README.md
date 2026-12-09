@@ -21,7 +21,7 @@ See the repo README section **Red Pitaya telemetry** for the gateway/UI side.
                           vccaux=1.802\n
                           (one line; wrapped here to fit)
                   <-  RPT1 ERR XADC\n       sysfs read failed
-->  VERSION\n     <-  RPT1 VERSION 1.5.0\n
+->  VERSION\n     <-  RPT1 VERSION 1.6.0\n
 ->  STUCK\n       <-  RPT1 STUCK 2\n                       (1.5.0+)
                       D 412 415 9031 python3 python3 folio_wait_bit\n
                       D 96 96 211 jbd2/mmcblk0p2 jbd2/mmcblk0p2 io_schedule\n
@@ -44,6 +44,9 @@ follows it is an optional tail of `key=value` host metrics, added in 1.2.0:
 | `stor_age` | seconds since a probe write last completed (1.5.0+) |
 | `stor_ms` | how long the last completed probe took, ms (1.5.0+) |
 | `stor_err` | errno of the last probe, only when it failed, e.g. 30 = EROFS (1.5.0+) |
+| `jrnl_age` | seconds since a journal file was last written (1.6.0+) |
+| `jrnl_state` | journald's process state, e.g. `S` or `D`, when it is running (1.6.0+) |
+| `jrnl_wchan` | the kernel function journald waits in (1.6.0+) |
 
 Each key is independently optional — a metric the board could not read is left
 out rather than sent as zero — and a reader must ignore keys it does not know.
@@ -79,6 +82,31 @@ to leave over the network.
   4 KB; the header's count is always the full number. The gateway asks for it
   on every poll while a board is stalled and every 10 minutes otherwise, and
   reports a thread found in state D on two checks in a row.
+
+## Journal stopped (1.6.0+)
+
+A journal that stops being written is not always a stalled card. Absorption's
+journal stopped on 2026-12-08 at 00:16 CST; the board ran on with the probe
+healthy, took a new daemon binary over SSH that evening, and was reset by the
+watchdog 30 h after the journal stopped. Nothing on the card recorded those
+30 h, so the daemon now watches the journal too:
+
+* **Age.** On the same background thread as the probe, before each probe
+  write, the daemon finds the newest modification time of the `*.journal`
+  files in `/var/log/journal` and the directory below it (`--journal-dir DIR`;
+  `""` turns it off). journald touches the active file on every entry, so
+  `jrnl_age` is how long ago anything was logged. The `stat()` calls never
+  happen on the request path: on a stalled card they could block.
+* **journald itself.** `jrnl_state` and `jrnl_wchan` come from journald's
+  `/proc/<pid>/stat` and `wchan`, read per request (procfs only). The pid is
+  cached and re-checked against `comm`, so a restarted journald is found again.
+
+Every board logs at least once a minute (the stuck-thread capture timer), so
+the gateway calls 15 minutes without a journal write a stopped journal. It then
+logs a *Journal stopped* event with journald's state and wait point, asks for
+STUCK on every poll, and logs *Journal writing again* (or that the stop ended
+in a reset) when it resumes. The board is still up at that point: that is the
+moment to log in and look.
 
 ## Temperature source
 

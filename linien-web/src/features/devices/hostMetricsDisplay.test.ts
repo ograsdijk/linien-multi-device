@@ -171,6 +171,40 @@ describe('SD card stalls', () => {
   });
 });
 
+describe('journal stopped', () => {
+  it('says nothing about a journal that is being written', () => {
+    const board = status({
+      rp_metrics: { ...healthy.rp_metrics, journal_age_s: 4, journal_stopped: false },
+    });
+    expect(toneOf(resolveHostMetrics(board, 5), 'journal')).toBeUndefined();
+  });
+
+  it('flags a stopped journal with how long ago it stopped', () => {
+    const board = status({
+      rp_metrics: {
+        uptime_s: 200_000,
+        journal_age_s: 7_500,
+        journal_stopped: true,
+        journald_state: 'S',
+        journald_wchan: 'do_epoll_wait',
+      },
+    });
+    const segments = resolveHostMetrics(board, 5);
+    expect(text(segments)).toEqual(['journal stopped 2h 5m', 'up 2d 7h']);
+    expect(toneOf(segments, 'journal')).toBe('critical');
+    const title = segments.find((s) => s.id === 'journal')?.title;
+    expect(title).toContain('state S, waiting in do_epoll_wait');
+  });
+
+  it('says when journald is not running', () => {
+    const board = status({
+      rp_metrics: { journal_age_s: 1_000, journal_stopped: true },
+    });
+    const title = resolveHostMetrics(board, 5).find((s) => s.id === 'journal')?.title;
+    expect(title).toContain('journald is not running');
+  });
+});
+
 describe('formatting', () => {
   it('scales free space to something readable', () => {
     expect(formatBytesFromKb(1_204_880)).toBe('1.1 GB');

@@ -18,6 +18,8 @@ const BY_KIND: Record<BoardEventKind, EventDisplay> = {
   storage_stalled: { label: 'SD card stalled', tone: 'red' },
   storage_recovered: { label: 'SD card writing again', tone: 'green' },
   stuck_threads: { label: 'Threads stuck', tone: 'amber' },
+  journal_stopped: { label: 'Journal stopped', tone: 'red' },
+  journal_resumed: { label: 'Journal writing again', tone: 'green' },
 };
 
 export const resolveBoardEventDisplay = (event: BoardEvent): EventDisplay =>

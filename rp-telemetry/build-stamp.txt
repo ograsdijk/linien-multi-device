@@ -1,6 +1,6 @@
 # Written by build-arm.sh. Do not edit by hand -- rerun the script instead.
 # source_sha256 is the hash of src/rp_telemetry.c as it was when the bundled
 # binary in linien-gateway/app/assets/ was built.
-version=1.5.0
-source_sha256=8289e1c015d0e2f6b40077b190da2c5cc1cc25f0290896f033b7b12c85bde112
+version=1.6.0
+source_sha256=377ab6c19d0eaf44ddb858418e02ac33ab5f5200f5bf0401e2bf4ec6613ada96
 backend=docker

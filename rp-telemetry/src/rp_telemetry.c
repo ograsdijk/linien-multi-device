@@ -18,7 +18,7 @@
  *                             (one line; temperature in degrees Celsius,
  *                              followed by zero or more key=value host metrics)
  *                        <-  "RPT1 ERR XADC\n"    (sysfs read failed)
- *     ->  "VERSION\n"    <-  "RPT1 VERSION 1.5.0\n"
+ *     ->  "VERSION\n"    <-  "RPT1 VERSION 1.6.0\n"
  *     ->  "STUCK\n"      <-  "RPT1 STUCK 2\n"
  *                             "D 412 415 9031 python3 python3 wait_on_page_bit\n"
  *                             "D 96 96 211 jbd2/mmcblk0p2 jbd2/mmcblk0p2 io_schedule\n"
@@ -89,7 +89,21 @@
  *     reads only /proc/<pid>/task/<tid>/stat and wchan and the leader's comm --
  *     never cmdline, environ or maps, which take the memory lock a stuck
  *     process may hold. These kernels have no /proc/<tid>/stack. The gateway
- *     asks for it only while a board's storage looks stalled.
+ *     asks for it on every poll while a board's storage looks stalled, and
+ *     every ten minutes otherwise.
+ *
+ * Journal (since 1.6.0). A board's journal can stop being written while the
+ * card still takes other writes: Absorption's did on 2026-12-08, 30 h before a
+ * watchdog reset, with the storage probe healthy throughout. So the same
+ * background thread also records the newest modification time of the journal
+ * files (`--journal-dir`; journald touches the active file on every write),
+ * and STATUS carries
+ *       jrnl_age    seconds since a journal file was last written
+ *       jrnl_state  journald's process state (S, R, D, ...), when it is running
+ *       jrnl_wchan  the kernel function journald waits in
+ * The stat() calls happen on the background thread, never on the request path,
+ * for the same reason as the probe: on a stalled card they could block. The
+ * journald lookup reads only /proc, and caches the pid.
  *
  * The service answers only the fixed protocol above: there is no code path
  * that executes anything supplied by a client. It is intended for a trusted
@@ -125,7 +139,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define RPT_VERSION "1.5.0"
+#define RPT_VERSION "1.6.0"
 #define RPT_PROTOCOL "RPT1"
 
 #define DEFAULT_PORT 18864
@@ -154,6 +168,10 @@
  * stall is still seen within a poll or two of the gateway's 30 s cadence. */
 #define DEFAULT_STORAGE_PROBE "/var/lib/rp-telemetry/storage-probe"
 #define DEFAULT_STORAGE_INTERVAL_S 60
+/* Where journald keeps its persistent files (one subdirectory per machine id),
+ * and the comm name the kernel gives journald (truncated to 15 characters). */
+#define DEFAULT_JOURNAL_DIR "/var/log/journal"
+#define JOURNALD_COMM "systemd-journal"
 
 /* STUCK: at most this many thread lines, in a response of at most this many
  * bytes. The header's count is always the full number of D threads, so a
@@ -569,6 +587,9 @@ struct metrics {
      * after the previous one to measure a fresh window. */
     int have_cpu_pct;
     double cpu_pct;
+    /* journald's pid from the last lookup, 0 when unknown. Re-checked against
+     * its comm on every use, so a restarted journald is found again. */
+    int journald_pid;
 };
 
 static int proc_path(const struct metrics *m, const char *name, char *out,
@@ -838,8 +859,11 @@ static void append_metrics(char *out, size_t len, struct metrics *m)
 /* --- storage probe ----------------------------------------------------- */
 
 struct storage_probe {
-    int enabled;
+    int enabled;          /* the background thread is running */
+    int write_enabled;    /* it writes the probe file (`path` set) */
+    int journal_enabled;  /* it watches the journal (`journal_dir` set) */
     const char *path;
+    const char *journal_dir;
     int interval_s;
     /* Everything below is guarded by `lock`. The probe thread takes it only
      * between system calls, never across one, so a probe stuck in the kernel
@@ -852,6 +876,8 @@ struct storage_probe {
     int have_ms;
     double last_ms;
     int last_errno;   /* 0 when the last probe succeeded */
+    int have_journal;
+    double journal_mtime; /* wall-clock seconds a journal file was last written */
 };
 
 static double monotonic_s(void)
@@ -913,30 +939,122 @@ static int storage_probe_once(const char *path)
     return 0;
 }
 
+/* Raise `*best` to the newest mtime of any "*.journal" file directly in
+ * `dir`. Returns whether it found one. */
+static int scan_journal_files(const char *dir, double *best)
+{
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        return 0;
+    }
+    int found = 0;
+    char path[PATH_MAX_LEN];
+    struct dirent *entry;
+    while ((entry = readdir(d)) != NULL) {
+        size_t n = strlen(entry->d_name);
+        if (n < 8 || strcmp(entry->d_name + n - 8, ".journal") != 0) {
+            continue;
+        }
+        if (snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name) >=
+            (int)sizeof(path)) {
+            continue;
+        }
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+            continue;
+        }
+        double t = (double)st.st_mtim.tv_sec + (double)st.st_mtim.tv_nsec / 1e9;
+        if (t > *best) {
+            *best = t;
+        }
+        found = 1;
+    }
+    closedir(d);
+    return found;
+}
+
+/* Newest mtime of any journal file in `root` or one directory below it
+ * (journald keeps them in /var/log/journal/<machine-id>/). 0 when it found
+ * one, -1 when there is none. */
+static int newest_journal_mtime(const char *root, double *out)
+{
+    double best = 0.0;
+    int found = scan_journal_files(root, &best);
+    DIR *d = opendir(root);
+    if (d != NULL) {
+        char path[PATH_MAX_LEN];
+        struct dirent *entry;
+        while ((entry = readdir(d)) != NULL) {
+            if (entry->d_name[0] == '.') {
+                continue;
+            }
+            if (snprintf(path, sizeof(path), "%s/%s", root, entry->d_name) >=
+                (int)sizeof(path)) {
+                continue;
+            }
+            struct stat st;
+            if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+                continue;
+            }
+            found |= scan_journal_files(path, &best);
+        }
+        closedir(d);
+    }
+    if (!found) {
+        return -1;
+    }
+    *out = best;
+    return 0;
+}
+
+static void storage_probe_write(struct storage_probe *p)
+{
+    double t0 = monotonic_s();
+    pthread_mutex_lock(&p->lock);
+    p->in_flight = 1;
+    p->started = t0;
+    pthread_mutex_unlock(&p->lock);
+
+    int err = storage_probe_once(p->path);
+
+    double t1 = monotonic_s();
+    pthread_mutex_lock(&p->lock);
+    p->in_flight = 0;
+    p->last_errno = err;
+    if (err == 0) {
+        p->have_ok = 1;
+        p->last_ok = t1;
+    }
+    p->have_ms = 1;
+    p->last_ms = (t1 - t0) * 1000.0;
+    pthread_mutex_unlock(&p->lock);
+}
+
+static void journal_check(struct storage_probe *p)
+{
+    double mtime = 0.0;
+    int ok = newest_journal_mtime(p->journal_dir, &mtime) == 0;
+    pthread_mutex_lock(&p->lock);
+    p->have_journal = ok;
+    p->journal_mtime = mtime;
+    pthread_mutex_unlock(&p->lock);
+}
+
 static void *storage_probe_thread(void *arg)
 {
     struct storage_probe *p = arg;
-    make_parent_dir(p->path);
+    if (p->write_enabled) {
+        make_parent_dir(p->path);
+    }
     while (!g_stop) {
-        double t0 = monotonic_s();
-        pthread_mutex_lock(&p->lock);
-        p->in_flight = 1;
-        p->started = t0;
-        pthread_mutex_unlock(&p->lock);
-
-        int err = storage_probe_once(p->path);
-
-        double t1 = monotonic_s();
-        pthread_mutex_lock(&p->lock);
-        p->in_flight = 0;
-        p->last_errno = err;
-        if (err == 0) {
-            p->have_ok = 1;
-            p->last_ok = t1;
+        /* The journal first: a probe write stuck on a stalled card would
+         * otherwise keep the journal age from ever being refreshed. */
+        if (p->journal_enabled) {
+            journal_check(p);
         }
-        p->have_ms = 1;
-        p->last_ms = (t1 - t0) * 1000.0;
-        pthread_mutex_unlock(&p->lock);
+        if (p->write_enabled) {
+            storage_probe_write(p);
+        }
 
         /* One sleep per interval: nothing wakes in between. On shutdown
          * main() returns and the process ends, taking this thread with it. */
@@ -953,7 +1071,7 @@ static void *storage_probe_thread(void *arg)
  * is dropped whole rather than truncated. */
 static void append_storage(char *out, size_t len, struct storage_probe *p)
 {
-    if (!p->enabled) {
+    if (!p->enabled || !p->write_enabled) {
         return;
     }
     pthread_mutex_lock(&p->lock);
@@ -1164,6 +1282,94 @@ static void scan_process(struct stuck_list *list, const char *proc_root,
     closedir(tasks);
 }
 
+/* --- journal ----------------------------------------------------------- */
+
+/* Whether /proc/<pid>/comm names journald. */
+static int is_journald(const struct metrics *m, const char *pid)
+{
+    char path[PATH_MAX_LEN];
+    char comm[64];
+    if (snprintf(path, sizeof(path), "%s/%s/comm", m->proc_root, pid) >=
+        (int)sizeof(path)) {
+        return 0;
+    }
+    read_token_file(path, comm, sizeof(comm));
+    return strcmp(comm, JOURNALD_COMM) == 0;
+}
+
+/* journald's pid, from the cache when it still names journald, else from a
+ * scan of /proc. 0 when journald is not running. Reads only /proc. */
+static int find_journald(struct metrics *m)
+{
+    char pid[24];
+    if (m->journald_pid > 0) {
+        snprintf(pid, sizeof(pid), "%d", m->journald_pid);
+        if (is_journald(m, pid)) {
+            return m->journald_pid;
+        }
+        m->journald_pid = 0;
+    }
+    DIR *proc = opendir(m->proc_root);
+    if (proc == NULL) {
+        return 0;
+    }
+    struct dirent *entry;
+    while ((entry = readdir(proc)) != NULL) {
+        if (all_digits(entry->d_name) && strlen(entry->d_name) < 12 &&
+            is_journald(m, entry->d_name)) {
+            m->journald_pid = atoi(entry->d_name);
+            break;
+        }
+    }
+    closedir(proc);
+    return m->journald_pid;
+}
+
+/* Append the jrnl_* keys to a STATUS line: how long ago a journal file was
+ * last written (from the background thread's last look), and journald's
+ * state and wait point. */
+static void append_journal(char *out, size_t len, struct storage_probe *p,
+                           struct metrics *m)
+{
+    if (!p->enabled || !p->journal_enabled) {
+        return;
+    }
+    pthread_mutex_lock(&p->lock);
+    int have = p->have_journal;
+    double mtime = p->journal_mtime;
+    pthread_mutex_unlock(&p->lock);
+    if (have) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_REALTIME, &now) == 0) {
+            double age = (double)now.tv_sec + (double)now.tv_nsec / 1e9 - mtime;
+            append_kv(out, len, " jrnl_age=%.0f", age < 0.0 ? 0.0 : age);
+        }
+    }
+
+    int pid = find_journald(m);
+    if (pid <= 0) {
+        return;
+    }
+    char path[PATH_MAX_LEN];
+    char stat_line[512];
+    char state = '?';
+    char comm[64];
+    unsigned long long start = 0;
+    if (snprintf(path, sizeof(path), "%s/%d/stat", m->proc_root, pid) >=
+            (int)sizeof(path) ||
+        read_small_file(path, stat_line, sizeof(stat_line)) != 0 ||
+        parse_task_stat(stat_line, &state, comm, sizeof(comm), &start) != 0) {
+        return;
+    }
+    append_kv(out, len, " jrnl_state=%c", state);
+    char wchan[48] = "";
+    if (snprintf(path, sizeof(path), "%s/%d/wchan", m->proc_root, pid) <
+        (int)sizeof(path)) {
+        read_token_file(path, wchan, sizeof(wchan));
+        append_kv(out, len, " jrnl_wchan=%s", wchan);
+    }
+}
+
 /* --- networking -------------------------------------------------------- */
 
 static int send_all(int fd, const char *buf, size_t len)
@@ -1302,6 +1508,7 @@ static void handle_client(int fd, struct xadc *x, const char *iio_root,
                 append_kv(response, sizeof(response), " " RAIL_KEY "=%.3f",
                           rail);
             }
+            append_journal(response, sizeof(response), probe, m);
             /* append_metrics never fills the buffer to the brim; it reserves
              * room for exactly this. */
             size_t used = strlen(response);
@@ -1356,6 +1563,7 @@ static void usage(const char *argv0)
     fprintf(stderr,
             "usage: %s [--port N] [--iio-root DIR] [--proc-root DIR]\n"
             "          [--storage-probe FILE] [--storage-interval S]\n"
+            "          [--journal-dir DIR]\n"
             "\n"
             "  --port N        TCP port to listen on (default %d)\n"
             "  --iio-root DIR  IIO sysfs root (default %s)\n"
@@ -1365,10 +1573,16 @@ static void usage(const char *argv0)
             "                  file written and synced to test the SD card\n"
             "                  (default %s; \"\" turns the probe off)\n"
             "  --storage-interval S\n"
-            "                  seconds between probes (default %d)\n"
+            "                  seconds between probes and journal checks\n"
+            "                  (default %d)\n"
+            "  --journal-dir DIR\n"
+            "                  journald's persistent directory, checked for\n"
+            "                  when it was last written (default %s;\n"
+            "                  \"\" turns the check off)\n"
             "  --version       print version and exit\n",
             argv0, DEFAULT_PORT, DEFAULT_IIO_ROOT, DEFAULT_PROC_ROOT,
-            DEFAULT_STORAGE_PROBE, DEFAULT_STORAGE_INTERVAL_S);
+            DEFAULT_STORAGE_PROBE, DEFAULT_STORAGE_INTERVAL_S,
+            DEFAULT_JOURNAL_DIR);
 }
 
 int main(int argc, char **argv)
@@ -1378,6 +1592,7 @@ int main(int argc, char **argv)
     const char *proc_root = DEFAULT_PROC_ROOT;
     const char *storage_path = DEFAULT_STORAGE_PROBE;
     int storage_interval = DEFAULT_STORAGE_INTERVAL_S;
+    const char *journal_dir = DEFAULT_JOURNAL_DIR;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
@@ -1402,6 +1617,8 @@ int main(int argc, char **argv)
                 return 2;
             }
             storage_interval = (int)value;
+        } else if (strcmp(argv[i], "--journal-dir") == 0 && i + 1 < argc) {
+            journal_dir = argv[++i];
         } else if (strcmp(argv[i], "--version") == 0) {
             printf("%s\n", RPT_VERSION);
             return 0;
@@ -1457,8 +1674,11 @@ int main(int argc, char **argv)
     memset(&probe, 0, sizeof(probe));
     pthread_mutex_init(&probe.lock, NULL);
     probe.path = storage_path;
+    probe.journal_dir = journal_dir;
     probe.interval_s = storage_interval;
-    if (storage_path[0] != '\0') {
+    probe.write_enabled = storage_path[0] != '\0';
+    probe.journal_enabled = journal_dir[0] != '\0';
+    if (probe.write_enabled || probe.journal_enabled) {
         /* The probe thread must never take SIGTERM: delivered there, the
          * handler would set g_stop without interrupting accept(), and the
          * daemon would only stop on the next client. So the thread starts with
@@ -1479,6 +1699,8 @@ int main(int argc, char **argv)
             probe.enabled = 1;
         } else {
             fprintf(stderr, "rp-telemetry: storage probe not started\n");
+            probe.write_enabled = 0;
+            probe.journal_enabled = 0;
         }
         pthread_attr_destroy(&attr);
         pthread_sigmask(SIG_SETMASK, &previous, NULL);

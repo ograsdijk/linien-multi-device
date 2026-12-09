@@ -172,7 +172,8 @@ class Daemon:
 @pytest.fixture
 def daemon(daemon_binary, tmp_path):
     def start(iio_root: Path, proc_root: Path | None = None,
-              storage_probe: str = "", storage_interval: int | None = None) -> Daemon:
+              storage_probe: str = "", storage_interval: int | None = None,
+              journal_dir: str = "") -> Daemon:
         port = _free_port()
         command = [
             str(daemon_binary),
@@ -184,6 +185,10 @@ def daemon(daemon_binary, tmp_path):
             # card (/var/lib/rp-telemetry), not somewhere a test should write.
             "--storage-probe",
             storage_probe,
+            # Off unless asked for, likewise: the default is the host's own
+            # /var/log/journal.
+            "--journal-dir",
+            journal_dir,
         ]
         if proc_root is not None:
             command += ["--proc-root", str(proc_root)]
@@ -986,12 +991,119 @@ def test_status_with_every_key_still_fits_the_read_limit(daemon, tmp_path):
     proc = make_proc_root(tmp_path)
     not_a_dir = tmp_path / "plain-file"
     not_a_dir.write_text("")
+    journal = make_journal_dir(tmp_path, age_s=99_999)
+    make_journald(proc, 4242, state="D",
+                  wchan="jbd2_journal_commit_transaction_and_some_more")
     server = daemon(root, proc, storage_probe=str(not_a_dir / "p"),
-                    storage_interval=1)
+                    storage_interval=1, journal_dir=str(journal))
     server.request(b"STATUS\n")
     (proc / "stat").write_text(PROC_STAT_LATER)
     time.sleep(1.2)
     response = server.request(b"STATUS\n")
 
     assert b"cpu=" in response and b"stor_err=" in response and b"vccaux=" in response
+    assert b"jrnl_age=" in response and b"jrnl_wchan=" in response
     assert len(response) <= rpt.MAX_RESPONSE_BYTES
+
+
+# --- the journal (1.6.0+) --------------------------------------------------
+
+
+def make_journal_dir(tmp_path: Path, *, age_s: float) -> Path:
+    """A fake /var/log/journal: an active file `age_s` old in a machine-id
+    directory, an older archived one, and a newer file that is not a journal."""
+    root = tmp_path / "journal"
+    machine = root / "0123456789abcdef"
+    machine.mkdir(parents=True)
+    now = time.time()
+    for name, age in (
+        ("system.journal", age_s),
+        ("system@0001-0002.journal", age_s + 5000),
+        ("notes.txt", 0),
+    ):
+        path = machine / name
+        path.write_text("")
+        os.utime(path, (now - age, now - age))
+    return root
+
+
+def make_journald(proc: Path, pid: int, *, state: str = "S",
+                  wchan: str = "do_epoll_wait") -> None:
+    directory = proc / str(pid)
+    directory.mkdir(parents=True, exist_ok=True)
+    tail = [state] + ["0"] * 18 + ["421"] + ["0"] * 20
+    (directory / "stat").write_text(f"{pid} (systemd-journal) {' '.join(tail)}\n")
+    (directory / "comm").write_text("systemd-journal\n")
+    (directory / "wchan").write_text(wchan)
+
+
+def test_the_journal_age_comes_from_the_newest_journal_file(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    journal = make_journal_dir(tmp_path, age_s=1200)
+    server = daemon(root, storage_interval=1, journal_dir=str(journal))
+
+    metrics = _wait_for_metrics(server, lambda m: m.journal_age_s is not None)
+
+    # The active file, not the archive and not the newer non-journal file.
+    assert metrics.journal_age_s is not None
+    assert 1195 <= metrics.journal_age_s <= 1210
+    assert metrics.journal_stopped is True
+
+
+def test_journald_state_and_wait_point_are_reported(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    proc = make_proc_root(tmp_path)
+    make_task(proc, 12, 12, state="S", comm="bash", process_comm="bash")
+    make_journald(proc, 77, state="D", wchan="jbd2_log_wait_commit")
+    journal = make_journal_dir(tmp_path, age_s=10)
+    server = daemon(root, proc, storage_interval=1, journal_dir=str(journal))
+
+    metrics = _wait_for_metrics(server, lambda m: m.journal_age_s is not None)
+
+    assert metrics.journald_state == "D"
+    assert metrics.journald_wchan == "jbd2_log_wait_commit"
+    assert metrics.journal_stopped is False
+
+
+def test_a_restarted_journald_is_found_again(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    proc = make_proc_root(tmp_path)
+    make_journald(proc, 77, state="S")
+    server = daemon(root, proc, journal_dir=str(tmp_path / "no-journal"))
+    assert _metrics(server.request(b"STATUS\n")).journald_state == "S"
+
+    shutil.rmtree(proc / "77")
+    make_journald(proc, 901, state="R", wchan="0")
+    assert _metrics(server.request(b"STATUS\n")).journald_state == "R"
+
+    shutil.rmtree(proc / "901")
+    metrics = _metrics(server.request(b"STATUS\n"))
+    assert metrics.journald_state is None
+    # No journal directory: no age either, so no verdict.
+    assert metrics.journal_age_s is None
+    assert metrics.journal_stopped is False
+
+
+def test_the_journal_age_is_reported_while_the_probe_is_stuck(daemon, tmp_path):
+    """The journal is checked before the probe writes, so a stalled card does
+    not leave the journal age unreported."""
+    root, _ = make_iio_root(tmp_path)
+    fifo = tmp_path / "stalled-card"
+    os.mkfifo(fifo)
+    journal = make_journal_dir(tmp_path, age_s=300)
+    server = daemon(root, storage_probe=str(fifo), storage_interval=1,
+                    journal_dir=str(journal))
+
+    time.sleep(1.5)
+    metrics = _metrics(server.request(b"STATUS\n"))
+
+    assert metrics.storage_busy_s is not None and metrics.storage_busy_s >= 1.0
+    assert metrics.journal_age_s is not None and metrics.journal_age_s >= 300
+
+
+def test_the_journal_check_can_be_turned_off(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    proc = make_proc_root(tmp_path)
+    make_journald(proc, 77)
+    server = daemon(root, proc)  # the fixture passes --journal-dir ""
+    assert b"jrnl_" not in server.request(b"STATUS\n")

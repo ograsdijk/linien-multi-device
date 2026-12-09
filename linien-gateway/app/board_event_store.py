@@ -52,6 +52,10 @@ KIND_STUCK_CAPTURE_REMOVED = "stuck_capture_removed"
 KIND_STORAGE_STALLED = "storage_stalled"
 KIND_STORAGE_RECOVERED = "storage_recovered"
 KIND_STUCK_THREADS = "stuck_threads"
+# From rp-telemetry 1.6.0: no journal file written for a while, and written
+# again (or the board restarted).
+KIND_JOURNAL_STOPPED = "journal_stopped"
+KIND_JOURNAL_RESUMED = "journal_resumed"
 
 DEFAULT_MAX_PER_DEVICE = 200
 DEFAULT_MAX_AGE_S = 30.0 * 24.0 * 60.0 * 60.0

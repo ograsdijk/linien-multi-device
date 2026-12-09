@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL_ID = "RPT1"
 # Must match RPT_VERSION in rp-telemetry/src/rp_telemetry.c.
-BUNDLED_VERSION = "1.5.0"
+BUNDLED_VERSION = "1.6.0"
 
 DEFAULT_TELEMETRY_PORT = 18864
 CONNECT_TIMEOUT_S = 1.0
@@ -102,6 +102,7 @@ INFLUX_METRIC_FIELDS = {
     "storage_age_s": "rp_storage_age_s",
     "storage_probe_ms": "rp_storage_probe_ms",
     "storage_errno": "rp_storage_errno",
+    "journal_age_s": "rp_journal_age_s",
 }
 # Reasons a sampled temperature is not written, surfaced to the operator.
 INFLUX_SKIP_DISABLED = "influx_logging_disabled"
@@ -190,6 +191,25 @@ STUCK_SWEEP_INTERVAL_S = 600.0
 MAX_STUCK_LINES = 64
 MAX_STUCK_RESPONSE_BYTES = 8192
 STUCK_READ_TIMEOUT_S = 3.0
+
+# --- journal stopped (daemon 1.6.0+) ---------------------------------------
+#
+# A board's journal can stop being written while the card still takes other
+# writes: Absorption's stopped on 2026-12-08 at 00:16 CST and the board ran on,
+# probe healthy, until a watchdog reset 30 h later. The daemon reports how long
+# ago a journal file was last written, and journald's state and wait point.
+#
+# Every board logs at least once a minute (the stuck-capture timer's three
+# lines, and ntpd on each DHCP renewal about hourly), so fifteen silent
+# minutes is a journal that has stopped. If the capture timer is ever removed,
+# revisit this: a quiet board could then go longer between entries.
+JOURNAL_STOPPED_AFTER_S = 900.0
+# journald's state is one letter from the kernel's task-state table.
+_PROCESS_STATES = frozenset("RSDZTtXxKWPI")
+_WCHAN_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.?"
+)
+MAX_WCHAN_LEN = 64
 
 BUNDLED_BINARY_PATH = Path(__file__).resolve().parent / "assets" / "rp-telemetry-armv7"
 
@@ -280,6 +300,24 @@ class HostMetrics:
     storage_age_s: float | None = None
     storage_probe_ms: float | None = None
     storage_errno: int | None = None
+    # The journal (daemon 1.6.0+): seconds since a journal file was last
+    # written, and journald's process state and the kernel function it waits
+    # in. The state and wait point come without the age when the journal
+    # directory is missing, and are absent when journald is not running.
+    journal_age_s: float | None = None
+    journald_state: str | None = None
+    journald_wchan: str | None = None
+
+    @property
+    def journal_stopped(self) -> bool:
+        """True when no journal file has been written for a while.
+
+        False for a daemon too old to report it: no report is not a stop.
+        """
+        return (
+            self.journal_age_s is not None
+            and self.journal_age_s >= JOURNAL_STOPPED_AFTER_S
+        )
 
     @property
     def storage_stalled(self) -> bool:
@@ -389,6 +427,16 @@ def _bounded_float(raw: str, low: float, high: float) -> float | None:
     return value
 
 
+def _process_state(raw: str) -> str | None:
+    return raw if len(raw) == 1 and raw in _PROCESS_STATES else None
+
+
+def _wchan(raw: str) -> str | None:
+    if not raw or len(raw) > MAX_WCHAN_LEN or not set(raw) <= _WCHAN_CHARS:
+        return None
+    return raw
+
+
 def _bounded_int(raw: str, low: int, high: int) -> int | None:
     try:
         value = int(raw)
@@ -441,6 +489,12 @@ _METRIC_PARSERS: dict[str, tuple[str, Any]] = {
         "storage_errno",
         lambda raw: _bounded_int(raw, 1, MAX_PLAUSIBLE_ERRNO),
     ),
+    "jrnl_age": (
+        "journal_age_s",
+        lambda raw: _bounded_float(raw, 0.0, MAX_PLAUSIBLE_UPTIME_S),
+    ),
+    "jrnl_state": ("journald_state", _process_state),
+    "jrnl_wchan": ("journald_wchan", _wchan),
 }
 
 
@@ -852,6 +906,9 @@ class TelemetryEntry:
     storage_stalled: bool = False
     storage_stalled_since: float | None = None
     stuck_checked_at: float | None = None
+    # Journal-stop tracking, the same way (see _track_journal).
+    journal_stopped: bool = False
+    journal_stopped_since: float | None = None
     # Identities (pid, tid, start) seen in state D on the previous STUCK check,
     # and those already reported, so each stuck thread is reported once.
     stuck_previous: frozenset = frozenset()
@@ -915,8 +972,10 @@ def _metrics_signature(metrics: HostMetrics) -> tuple:
         ),
         _quantize(metrics.vccaux_v, 0.01),
         # A stall starting or ending is pushed at once; the seconds it has
-        # lasted are not, or a stalled board would push on every poll.
+        # lasted are not, or a stalled board would push on every poll. The
+        # same for the journal stopping.
         metrics.storage_stalled,
+        metrics.journal_stopped,
     )
 
 
@@ -1112,6 +1171,15 @@ class RpTelemetryManager:
                     and metrics.storage_errno is None
                     else metrics.storage_stalled
                 ),
+                "journal_age_s": metrics.journal_age_s,
+                # None for a daemon too old to look, as for storage_stalled.
+                "journal_stopped": (
+                    None
+                    if metrics.journal_age_s is None
+                    else metrics.journal_stopped
+                ),
+                "journald_state": metrics.journald_state,
+                "journald_wchan": metrics.journald_wchan,
             },
             "rp_telemetry": {
                 "state": state,
@@ -1322,19 +1390,107 @@ class RpTelemetryManager:
             version_probed=probed,
         )
         if reading.state == STATE_RUNNING and reading.metrics is not None:
-            await self._track_storage(device, key, host, reading.metrics)
+            journal_stopped = self._track_journal(key, reading.metrics)
+            await self._track_storage(
+                device, key, host, reading.metrics, journal_stopped=journal_stopped
+            )
         return sample
+
+    # --- journal stopped and storage stalls -------------------------------
+
+    def _track_journal(self, key: str, metrics: HostMetrics) -> bool:
+        """Report the journal stopping and resuming; return whether it is stopped.
+
+        Logged once per transition, like a storage stall.
+        """
+        if metrics.journal_age_s is None:
+            return False  # a daemon too old to look, or no journal directory
+        now = time.time()
+        stopped = metrics.journal_stopped
+        with self._lock:
+            entry = self._entry(key)
+            was_stopped = entry.journal_stopped
+            since = entry.journal_stopped_since
+            entry.journal_stopped = stopped
+            if stopped and not was_stopped:
+                # When it stopped, not when we noticed: the journal was already
+                # this many seconds old at the first poll that saw it.
+                entry.journal_stopped_since = now - metrics.journal_age_s
+            elif not stopped:
+                entry.journal_stopped_since = None
+        if stopped and not was_stopped:
+            self._emit_journal_stopped(key, metrics)
+        elif was_stopped and not stopped:
+            self._emit_journal_resumed(key, metrics, now - since if since else None)
+        return stopped
+
+    def _emit_journal_stopped(self, key: str, metrics: HostMetrics) -> None:
+        age = metrics.journal_age_s or 0.0
+        if metrics.journald_state is None:
+            journald = "journald is not running"
+        else:
+            journald = f"journald is in state {metrics.journald_state}"
+            if metrics.journald_wchan:
+                journald += f", waiting in {metrics.journald_wchan}"
+        message = (
+            "The journal on the Red Pitaya has not been written for "
+            f"{_format_duration(age)}; {journald}. The board is still up: this "
+            "is the time to look at it, before a reset takes the evidence."
+        )
+        self._emit_log(
+            logging.WARNING,
+            "rp_journal_stopped",
+            message,
+            key,
+            {
+                "journal_age_s": metrics.journal_age_s,
+                "journald_state": metrics.journald_state,
+                "journald_wchan": metrics.journald_wchan,
+                "storage_busy_s": metrics.storage_busy_s,
+                "load1": metrics.load1,
+            },
+        )
+
+    def _emit_journal_resumed(
+        self, key: str, metrics: HostMetrics, lasted_s: float | None
+    ) -> None:
+        # As for a storage stall: a fresh journal on a board that has been up
+        # for less time than the stop lasted means the board restarted.
+        rebooted = (
+            lasted_s is not None
+            and metrics.uptime_s is not None
+            and metrics.uptime_s < lasted_s
+        )
+        lasted = "" if lasted_s is None else f" after about {_format_duration(lasted_s)}"
+        if rebooted:
+            message = f"The journal stop ended with the board restarting{lasted}."
+        else:
+            message = f"The journal is being written again{lasted}."
+        self._emit_log(
+            logging.INFO,
+            "rp_journal_resumed",
+            message,
+            key,
+            {"lasted_s": lasted_s, "ended_by_reboot": rebooted},
+        )
 
     # --- storage stalls ----------------------------------------------------
 
     async def _track_storage(
-        self, device: Any, key: str, host: str, metrics: HostMetrics
+        self,
+        device: Any,
+        key: str,
+        host: str,
+        metrics: HostMetrics,
+        *,
+        journal_stopped: bool = False,
     ) -> None:
         """Report a storage stall starting and ending, and threads stuck in it.
 
         Each is logged once per transition (and so lands on the board timeline
         once), never once per poll. STUCK is asked on every poll while the
-        board is stalled and every STUCK_SWEEP_INTERVAL_S otherwise.
+        board is stalled or its journal has stopped, and every
+        STUCK_SWEEP_INTERVAL_S otherwise.
         """
         if metrics.storage_busy_s is None and metrics.storage_errno is None:
             return  # a daemon too old to probe the card
@@ -1351,6 +1507,7 @@ class RpTelemetryManager:
                 entry.storage_stalled_since = None
             due = (
                 stalled
+                or journal_stopped
                 or entry.stuck_checked_at is None
                 or now - entry.stuck_checked_at >= self._stuck_sweep_interval_s
             )

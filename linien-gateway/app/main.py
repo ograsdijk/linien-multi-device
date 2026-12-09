@@ -43,6 +43,8 @@ from .board_event_store import (
     DEFAULT_MAX_PER_DEVICE as BOARD_EVENT_LIMIT,
     KIND_DIAGNOSIS,
     KIND_DISCONNECTED,
+    KIND_JOURNAL_RESUMED,
+    KIND_JOURNAL_STOPPED,
     KIND_PERSISTENT_LOG_ENABLED,
     KIND_RESET_CAUSE_CLEARED,
     KIND_REBOOT_REQUESTED,
@@ -461,6 +463,8 @@ _BOARD_EVENT_CODES: dict[str, str] = {
     "rp_storage_stalled": KIND_STORAGE_STALLED,
     "rp_storage_recovered": KIND_STORAGE_RECOVERED,
     "rp_stuck_threads": KIND_STUCK_THREADS,
+    "rp_journal_stopped": KIND_JOURNAL_STOPPED,
+    "rp_journal_resumed": KIND_JOURNAL_RESUMED,
 }
 
 

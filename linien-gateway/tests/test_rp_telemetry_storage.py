@@ -336,3 +336,118 @@ def test_storage_events_land_on_the_board_timeline():
         ("rp_stuck_threads", "stuck_threads"),
     ):
         assert main._BOARD_EVENT_CODES[code] == kind
+
+
+# --- the journal (daemon 1.6.0+) ------------------------------------------
+
+JOURNAL_OK = (
+    "RPT1 50.0 uptime=5000 stor_busy=0 stor_age=20 stor_ms=7 "
+    "jrnl_age=12 jrnl_state=S jrnl_wchan=do_epoll_wait\n"
+)
+JOURNAL_STOPPED = (
+    "RPT1 50.0 uptime=9000 stor_busy=0 stor_age=20 stor_ms=7 "
+    "jrnl_age=3600 jrnl_state=S jrnl_wchan=do_epoll_wait\n"
+)
+
+
+def test_status_carries_the_journal():
+    metrics = running(JOURNAL_STOPPED).metrics
+    assert metrics.journal_age_s == 3600.0
+    assert metrics.journald_state == "S"
+    assert metrics.journald_wchan == "do_epoll_wait"
+    assert metrics.journal_stopped is True
+    assert running(JOURNAL_OK).metrics.journal_stopped is False
+
+
+def test_the_journal_stops_after_fifteen_minutes():
+    def age(seconds):
+        return running(f"RPT1 50.0 jrnl_age={seconds}\n").metrics.journal_stopped
+
+    assert age(rpt.JOURNAL_STOPPED_AFTER_S - 1) is False
+    assert age(rpt.JOURNAL_STOPPED_AFTER_S) is True
+
+
+def test_garbled_journal_values_are_dropped_one_by_one():
+    metrics = running(
+        "RPT1 50.0 jrnl_age=-5 jrnl_state=SS jrnl_wchan=a;b cpu=3.0\n"
+    ).metrics
+    assert metrics.journal_age_s is None
+    assert metrics.journald_state is None
+    assert metrics.journald_wchan is None
+    assert metrics.cpu_percent == 3.0
+    assert metrics.journal_stopped is False
+
+
+def test_a_journal_stop_is_reported_once_and_its_end_once():
+    board = Board([JOURNAL_OK, JOURNAL_STOPPED, JOURNAL_STOPPED, JOURNAL_OK])
+    manager, logs = make_manager(board)
+    poll(manager, 4)
+
+    assert codes(logs) == ["rp_journal_stopped", "rp_journal_resumed"]
+    stopped, resumed = logs
+    assert "not been written for 60 min" in stopped["message"]
+    assert "state S, waiting in do_epoll_wait" in stopped["message"]
+    assert stopped["details"]["journal_age_s"] == 3600.0
+    assert "written again after about 60 min" in resumed["message"]
+    assert resumed["details"]["ended_by_reboot"] is False
+
+
+def test_a_journal_stop_ended_by_a_reset_says_so():
+    after_reset = (
+        "RPT1 50.0 uptime=40 stor_busy=0 stor_age=5 stor_ms=7 jrnl_age=3 "
+        "jrnl_state=S\n"
+    )
+    board = Board([JOURNAL_STOPPED, after_reset])
+    manager, logs = make_manager(board)
+    poll(manager, 2)
+    assert logs[-1]["code"] == "rp_journal_resumed"
+    assert "ended with the board restarting" in logs[-1]["message"]
+    assert logs[-1]["details"]["ended_by_reboot"] is True
+
+
+def test_a_stopped_journal_with_no_journald_says_so():
+    board = Board(["RPT1 50.0 stor_busy=0 stor_age=20 stor_ms=7 jrnl_age=5000\n"])
+    manager, logs = make_manager(board)
+    poll(manager)
+    assert "journald is not running" in logs[0]["message"]
+
+
+def test_stuck_threads_are_asked_every_poll_while_the_journal_is_stopped():
+    board = Board([JOURNAL_OK, JOURNAL_STOPPED, JOURNAL_STOPPED, JOURNAL_STOPPED])
+    manager, _logs = make_manager(board, stuck_sweep_interval_s=3600.0)
+    poll(manager, 4)
+    assert board.stuck_requests == 4
+
+
+def test_a_daemon_without_journal_keys_reports_no_journal_events():
+    board = Board([HEALTHY])
+    manager, logs = make_manager(board)
+    poll(manager, 3)
+    assert codes(logs) == []
+    assert manager.status_fields("dev-1")["rp_metrics"]["journal_stopped"] is None
+
+
+def test_journal_fields_reach_influx_and_the_status_payload():
+    sample = rpt.TelemetrySample(
+        device=make_device(),
+        temperature_c=50.0,
+        sampled_at=0.0,
+        metrics=running(JOURNAL_STOPPED).metrics,
+    )
+    assert rpt.RpTelemetryManager._influx_fields(sample)["rp_journal_age_s"] == 3600.0
+
+    board = Board([JOURNAL_STOPPED])
+    manager, _logs = make_manager(board)
+    poll(manager)
+    metrics = manager.status_fields("dev-1")["rp_metrics"]
+    assert metrics["journal_age_s"] == 3600.0
+    assert metrics["journal_stopped"] is True
+    assert metrics["journald_state"] == "S"
+    assert metrics["journald_wchan"] == "do_epoll_wait"
+
+
+def test_journal_events_land_on_the_board_timeline():
+    from app import main
+
+    assert main._BOARD_EVENT_CODES["rp_journal_stopped"] == "journal_stopped"
+    assert main._BOARD_EVENT_CODES["rp_journal_resumed"] == "journal_resumed"
