@@ -224,3 +224,41 @@ it('reports the board going away as well as the bits not clearing', async () => 
   expect(hook.result.current.error).toContain('the bits did not clear');
   expect(hook.result.current.error).toContain('no route to host');
 });
+
+it('installs the stuck-thread capture and re-collects so the button goes away', async () => {
+  const install = vi.spyOn(api, 'installStuckCapture').mockResolvedValue({
+    ok: true,
+    installed: true,
+    report_dir: '/var/log/linien-stuck',
+  });
+  const collect = vi.spyOn(api, 'collectDiagnostics').mockResolvedValue(
+    bundle({ stuck_capture: { installed: true, reports: 0, latest: null } })
+  );
+  const { hook } = setup();
+
+  await act(async () => {
+    await hook.result.current.installStuckCapture();
+  });
+
+  expect(install).toHaveBeenCalledWith('dev-1');
+  expect(collect).toHaveBeenCalledWith('dev-1');
+  expect(hook.result.current.bundle?.stuck_capture?.installed).toBe(true);
+  expect(hook.result.current.installingCapture).toBe(false);
+});
+
+it('reports a failure to install the stuck-thread capture', async () => {
+  vi.spyOn(api, 'installStuckCapture').mockRejectedValue(new Error('timer is inactive'));
+  const { hook, appendUiErrorLog } = setup();
+
+  await act(async () => {
+    await hook.result.current.installStuckCapture();
+  });
+
+  expect(hook.result.current.error).toBe('timer is inactive');
+  expect(appendUiErrorLog).toHaveBeenCalledWith(
+    'board_diagnostics',
+    'stuck_capture_failed',
+    'timer is inactive',
+    'dev-1'
+  );
+});

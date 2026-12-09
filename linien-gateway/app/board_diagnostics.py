@@ -34,6 +34,7 @@ from typing import Any, Callable
 
 from paramiko.ssh_exception import AuthenticationException
 
+from . import stuck_capture
 from .ssh import open_ssh_connection, privileged, run_remote, shell_single_quote
 
 logger = logging.getLogger(__name__)
@@ -422,6 +423,14 @@ _SECTIONS: tuple[tuple[str, str, str, bool], ...] = (
         "journalctl -u " + TELEMETRY_UNIT + " -n 40 --no-pager --output=cat",
         True,
     ),
+    # Root because the reports are root's; the command only lists and reads
+    # them. See stuck_capture.py.
+    (
+        "stuck_tasks",
+        "Stuck-thread reports",
+        stuck_capture.SECTION_COMMAND,
+        True,
+    ),
 )
 
 
@@ -477,7 +486,16 @@ def collect_diagnostics(
         "sections": sections,
         "persistent_journal": _persistent_journal(sections),
         "reboot_status": _reboot_status_summary(sections),
+        "stuck_capture": _stuck_capture_summary(sections),
     }
+
+
+def _stuck_capture_summary(sections: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """{installed, reports, latest} for the bundle header, or None if unread."""
+    for section in sections:
+        if section.get("name") == "stuck_tasks":
+            return stuck_capture.parse_section(section.get("output", ""))
+    return None
 
 
 def _reboot_status_summary(sections: list[dict[str, Any]]) -> dict[str, Any] | None:
