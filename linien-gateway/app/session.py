@@ -4,6 +4,7 @@ import dataclasses
 import logging
 import math
 import pickle
+import queue
 import threading
 import time
 import uuid
@@ -483,6 +484,9 @@ class DeviceSession:
         # Forwards decoded PSD measurements (partial + complete) out of the
         # poll thread to the global PSD stream. Set via set_psd_event_callback.
         self._psd_event_callback: Callable[[str, dict[str, Any]], None] | None = None
+        # Raw error-signal blocks (acquisition_raw_data) go here while a
+        # synchronized raw capture (raw_capture.py) is running; None otherwise.
+        self._raw_sink: queue.Queue | None = None
         self.client: LinienClient | None = None
         self.control = None
         self.parameters = None
@@ -2611,6 +2615,9 @@ class DeviceSession:
                     lambda value: self._on_psd_data(value, complete=True),
                     call_immediately=False,
                 )
+            elif name == "acquisition_raw_data":
+                # Also in IGNORED_PARAMS; only a running raw capture reads it.
+                param.add_callback(self._on_raw_data, call_immediately=False)
             else:
                 param.add_callback(
                     lambda value, n=name: self._on_param_changed(n, value),
@@ -6737,6 +6744,102 @@ class DeviceSession:
                 )
             self.control.exposed_write_registers()
             self.control.exposed_start_psd_acquisition()
+
+    # --- Synchronized raw capture (see raw_capture.py) ------------------------
+
+    _RAW_BUSY_FLAGS = (
+        "autolock_running",
+        "optimization_running",
+        "psd_acquisition_running",
+        "psd_optimization_running",
+    )
+
+    def _on_raw_data(self, value: Any) -> None:
+        """Poll-thread callback for acquisition_raw_data. Never raises."""
+        sink = self._raw_sink
+        if sink is None or value is None:
+            return
+        try:
+            sink.put_nowait((time.time(), value))
+        except Exception:
+            logger.debug("Raw data sink failed device=%s", self.device.key, exc_info=True)
+
+    def raw_capture_begin(self, decimation: int) -> None:
+        """Switch the locked device to raw error-signal acquisition.
+
+        Mirrors the server's PSDAcquisition.set_decimation: raw mode at
+        125 MHz / 2**decimation with its anti-alias low-pass at Nyquist. Leaves
+        acquisition paused; raw_capture_end() must always follow.
+        """
+        if self.control is None or self.parameters is None:
+            raise RuntimeError("Device not connected")
+        with self._rpyc_lock:
+            p = self.parameters
+            if not bool(p.lock.value):
+                raise RuntimeError("Laser must be locked before a raw capture.")
+            busy = [f for f in self._RAW_BUSY_FLAGS if bool(getattr(p, f).value)]
+            if busy:
+                raise RuntimeError(f"Device busy: {', '.join(busy)}")
+            self._raw_sink = queue.Queue()
+            self.control.exposed_pause_acquisition()
+            p.acquisition_raw_decimation.value = int(decimation)
+            p.acquisition_raw_enabled.value = True
+            p.acquisition_raw_filter_enabled.value = True
+            p.acquisition_raw_filter_frequency.value = int(125e6 / (2**decimation) / 2)
+            self.control.exposed_write_registers()
+
+    def raw_capture_pause(self) -> None:
+        if self.control is None:
+            raise RuntimeError("Device not connected")
+        with self._rpyc_lock:
+            self.control.exposed_pause_acquisition()
+        self._drain_raw_sink()
+
+    def raw_capture_continue(self) -> float:
+        """Re-arm the scope; the next raw block starts now. Returns the call time."""
+        if self.control is None:
+            raise RuntimeError("Device not connected")
+        self._drain_raw_sink()
+        started = time.time()
+        with self._rpyc_lock:
+            self.control.exposed_continue_acquisition()
+        return started
+
+    def raw_capture_wait(self, timeout_s: float) -> tuple[float, np.ndarray]:
+        """Next raw block: (gateway receive time, error-signal counts as int16)."""
+        sink = self._raw_sink
+        if sink is None:
+            raise RuntimeError("No raw capture running")
+        try:
+            received, value = sink.get(timeout=timeout_s)
+        except queue.Empty:
+            raise RuntimeError("No raw data from the device") from None
+        # Same two layers as the plot payload: the server pickles the block,
+        # and the parameter transport may pickle that again.
+        data = unpack(value)
+        if isinstance(data, (bytes, bytearray)):
+            data = pickle.loads(data)
+        return received, np.asarray(data[0], dtype=np.int16)
+
+    def raw_capture_end(self) -> None:
+        """Back to normal acquisition, as the server's PSDAcquisition.cleanup does."""
+        self._raw_sink = None
+        if self.control is None or self.parameters is None:
+            return
+        with self._rpyc_lock:
+            self.control.exposed_pause_acquisition()
+            self.parameters.acquisition_raw_enabled.value = False
+            self.parameters.acquisition_raw_filter_enabled.value = False
+            self.control.exposed_write_registers()
+            self.control.exposed_continue_acquisition()
+
+    def _drain_raw_sink(self) -> None:
+        sink = self._raw_sink
+        while sink is not None:
+            try:
+                sink.get_nowait()
+            except queue.Empty:
+                return
 
     def stop_psd_acquisition(self) -> None:
         """Abort a running PSD acquisition (delegates to the generic task stop)."""

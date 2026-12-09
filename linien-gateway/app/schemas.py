@@ -114,6 +114,19 @@ class SimultaneousStartPsd(StartPsdAcquisition):
     device_keys: list[str] = Field(min_length=1)
 
 
+class RawCaptureIn(BaseModel):
+    """Record simultaneous raw error-signal blocks on a few locked devices.
+
+    Each block is 16384 samples at 125 MHz / 2**decimation (12 = 32.8 us,
+    0.54 s per block). Meant for cross-device coherence; see raw_capture.py.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    device_keys: list[str] = Field(min_length=1, max_length=4)
+    decimation: int = Field(default=12, ge=0, le=20)
+    blocks: int = Field(default=20, ge=1, le=60)
+
+
 class AutoLockScanSettings(BaseModel):
     # Amplitude thresholds are in PLOT units (the fixed ADC_SCALE/V display scale, same as
     # the plotted traces, ~±1 full scale); half_range_sweep_v is sweep volts (x-axis).
