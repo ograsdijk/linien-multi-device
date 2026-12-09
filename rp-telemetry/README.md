@@ -4,11 +4,12 @@ A very small C daemon that reports the **Zynq die (junction) temperature** of a
 Gen 1 Red Pitaya STEMlab 125-14 over a one-line TCP protocol.
 
 It exists because CPU time on those boards is scarce and is needed by
-`linien-server`. The daemon spends its entire life blocked in `accept()`: there
-is no polling loop, no timer, no thread, no HTTP, no JSON, no Python, and no
-InfluxDB client. A request costs one `accept()`, one `recv()`, one
-open/read/close of a single sysfs file, one `send()`, and one `close()` — about
-once every 30 seconds.
+`linien-server`. The request path spends its life blocked in `accept()`: there
+is no polling loop, no HTTP, no JSON, no Python, and no InfluxDB client. A
+request costs one `accept()`, one `recv()`, one open/read/close of a single
+sysfs file, one `send()`, and one `close()` — about once every 30 seconds. The
+one background job is the storage probe (1.5.0+, see below): one small synced
+write to the SD card a minute.
 
 See the repo README section **Red Pitaya telemetry** for the gateway/UI side.
 
@@ -20,7 +21,11 @@ See the repo README section **Red Pitaya telemetry** for the gateway/UI side.
                           vccaux=1.802\n
                           (one line; wrapped here to fit)
                   <-  RPT1 ERR XADC\n       sysfs read failed
-->  VERSION\n     <-  RPT1 VERSION 1.4.0\n
+->  VERSION\n     <-  RPT1 VERSION 1.5.0\n
+->  STUCK\n       <-  RPT1 STUCK 2\n                       (1.5.0+)
+                      D 412 415 9031 python3 python3 folio_wait_bit\n
+                      D 96 96 211 jbd2/mmcblk0p2 jbd2/mmcblk0p2 io_schedule\n
+                      RPT1 END\n
 ->  anything else <-  RPT1 ERR COMMAND\n
 ```
 
@@ -35,6 +40,10 @@ follows it is an optional tail of `key=value` host metrics, added in 1.2.0:
 | `uptime` | seconds since boot |
 | `rootfree` | free kB on the root filesystem (the SD card) |
 | `vccaux` | FPGA auxiliary rail in volts, nominally 1.8 V, from the PS XADC (1.4.0+); see below |
+| `stor_busy` | seconds the current SD-card probe write has been waiting; 0 when idle (1.5.0+) |
+| `stor_age` | seconds since a probe write last completed (1.5.0+) |
+| `stor_ms` | how long the last completed probe took, ms (1.5.0+) |
+| `stor_err` | errno of the last probe, only when it failed, e.g. 30 = EROFS (1.5.0+) |
 
 Each key is independently optional — a metric the board could not read is left
 out rather than sent as zero — and a reader must ignore keys it does not know.
@@ -46,6 +55,30 @@ to `accept()`. Requests are capped at 64 bytes and accepted sockets carry a 2 s
 receive timeout, so a silent or over-chatty client cannot pin the daemon.
 
 Default port: **18864** (`--port` to change).
+
+## Storage stalls (1.5.0+)
+
+The boards' main failure mode is the SD card ceasing to complete writes. The
+journal stops, everything that touches the card piles up in state D, and the
+board runs on for hours, still answering on the network, before the watchdog
+resets it. Every record kept on the card is lost with it, so the evidence has
+to leave over the network.
+
+* **Probe.** A thread writes the time to `/var/lib/rp-telemetry/storage-probe`
+  and `fdatasync()`s it once a minute (`--storage-probe FILE`,
+  `--storage-interval S`; `--storage-probe ""` turns it off). It never holds the
+  lock the request path takes while it is inside a system call, so when the
+  card hangs, the probe thread blocks and STATUS keeps answering, with
+  `stor_busy` growing. The gateway calls 30 s of waiting a stall.
+* **STUCK.** Lists every thread in state D: pid, tid, start time (clock ticks,
+  so a reused tid is a different thread), thread name, process name, and
+  `wchan`, the kernel function it waits in. These kernels have no
+  `/proc/<tid>/stack`, so `wchan` is the whole kernel-side story. It reads only
+  `stat`, `wchan` and the leader's `comm`, never `cmdline`, `environ` or `maps`,
+  which take the memory lock a stuck process may hold. Capped at 48 lines in
+  4 KB; the header's count is always the full number. The gateway asks for it
+  on every poll while a board is stalled and every 10 minutes otherwise, and
+  reports a thread found in state D on two checks in a row.
 
 ## Temperature source
 

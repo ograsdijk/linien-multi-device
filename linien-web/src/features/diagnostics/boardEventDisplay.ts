@@ -15,6 +15,9 @@ const BY_KIND: Record<BoardEventKind, EventDisplay> = {
   reset_cause_cleared: { label: 'Reset causes cleared', tone: 'dimmed' },
   stuck_capture_installed: { label: 'Stuck-thread capture on', tone: 'green' },
   stuck_capture_removed: { label: 'Stuck-thread capture off', tone: 'dimmed' },
+  storage_stalled: { label: 'SD card stalled', tone: 'red' },
+  storage_recovered: { label: 'SD card writing again', tone: 'green' },
+  stuck_threads: { label: 'Threads stuck', tone: 'amber' },
 };
 
 export const resolveBoardEventDisplay = (event: BoardEvent): EventDisplay =>

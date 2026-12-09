@@ -75,7 +75,7 @@ docker)
         gcc-arm-linux-gnueabihf libc6-dev-armhf-cross binutils-arm-linux-gnueabihf
       arm-linux-gnueabihf-gcc \
         -O2 -Wall -Wextra -std=c99 -D_DEFAULT_SOURCE \
-        -march=armv7-a -mfpu=neon -mfloat-abi=hard -static \
+        -march=armv7-a -mfpu=neon -mfloat-abi=hard -static -pthread \
         -o build/rp-telemetry-armv7 src/rp_telemetry.c
       arm-linux-gnueabihf-strip build/rp-telemetry-armv7
     '
@@ -88,7 +88,7 @@ zig)
     cd "${here}"
     zig cc \
       -target arm-linux-musleabihf -mcpu=cortex_a9+neon \
-      -O2 -Wall -Wextra -std=c99 -D_DEFAULT_SOURCE -static \
+      -O2 -Wall -Wextra -std=c99 -D_DEFAULT_SOURCE -static -pthread \
       -o build/rp-telemetry-armv7 src/rp_telemetry.c
   )
   # Zig bundles llvm-strip under the same version of LLVM it was built with;

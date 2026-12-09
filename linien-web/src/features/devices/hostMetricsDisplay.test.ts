@@ -139,6 +139,38 @@ describe('resolveHostMetrics', () => {
   });
 });
 
+describe('SD card stalls', () => {
+  it('says nothing about a healthy card', () => {
+    const board = status({
+      rp_metrics: { ...healthy.rp_metrics, storage_busy_s: 0, storage_stalled: false },
+    });
+    expect(text(resolveHostMetrics(board, 5))).not.toContain('SD');
+    expect(toneOf(resolveHostMetrics(board, 5), 'storage')).toBeUndefined();
+  });
+
+  it('flags a card that has stopped completing writes', () => {
+    const board = status({
+      rp_metrics: { uptime_s: 90, storage_busy_s: 45, storage_stalled: true },
+    });
+    expect(text(resolveHostMetrics(board, 5))).toEqual(['SD stalled 45s', 'up 1m']);
+    expect(toneOf(resolveHostMetrics(board, 5), 'storage')).toBe('critical');
+  });
+
+  it('shows a long stall coarsely', () => {
+    const board = status({
+      rp_metrics: { storage_busy_s: 8_100, storage_stalled: true },
+    });
+    expect(text(resolveHostMetrics(board, 5))).toEqual(['SD stalled 2h 15m']);
+  });
+
+  it('names a failed write by its errno', () => {
+    const board = status({
+      rp_metrics: { storage_busy_s: 0, storage_errno: 30, storage_stalled: true },
+    });
+    expect(text(resolveHostMetrics(board, 5))).toEqual(['SD write failed (errno 30)']);
+  });
+});
+
 describe('formatting', () => {
   it('scales free space to something readable', () => {
     expect(formatBytesFromKb(1_204_880)).toBe('1.1 GB');

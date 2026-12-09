@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 
 PROTOCOL_ID = "RPT1"
 # Must match RPT_VERSION in rp-telemetry/src/rp_telemetry.c.
-BUNDLED_VERSION = "1.4.0"
+BUNDLED_VERSION = "1.5.0"
 
 DEFAULT_TELEMETRY_PORT = 18864
 CONNECT_TIMEOUT_S = 1.0
@@ -98,6 +98,10 @@ INFLUX_METRIC_FIELDS = {
     "root_free_kb": "rp_root_free_kb",
     "uptime_s": "rp_uptime_s",
     "vccaux_v": "rp_vccaux_v",
+    "storage_busy_s": "rp_storage_busy_s",
+    "storage_age_s": "rp_storage_age_s",
+    "storage_probe_ms": "rp_storage_probe_ms",
+    "storage_errno": "rp_storage_errno",
 }
 # Reasons a sampled temperature is not written, surfaced to the operator.
 INFLUX_SKIP_DISABLED = "influx_logging_disabled"
@@ -161,6 +165,31 @@ MAX_PLAUSIBLE_UPTIME_S = 10 * 365 * 24 * 3600.0
 # healthy -- that call is left to whoever compares boards in the UI or InfluxDB.
 MIN_PLAUSIBLE_RAIL_V = 0.5
 MAX_PLAUSIBLE_RAIL_V = 3.0
+# A storage probe slower than this is garbled, not slow (about 11 days).
+MAX_PLAUSIBLE_PROBE_MS = 1.0e9
+# errno values are small positive integers; anything else is garbled.
+MAX_PLAUSIBLE_ERRNO = 4095
+
+# --- storage stalls (daemon 1.5.0+) ---------------------------------------
+#
+# The boards' main failure: the SD card stops completing writes, and the board
+# runs on for hours with nothing reaching the card before the watchdog resets
+# it. The daemon writes and syncs a small file once a minute and reports how
+# long the current write has been waiting.
+#
+# A healthy probe takes milliseconds, and even a card busy with a journal
+# rotation finishes within a few seconds. Thirty seconds waiting is a stall.
+STORAGE_STALL_AFTER_S = 30.0
+# While a board is stalled, STUCK is asked on every poll, so a thread that is
+# in state D on two polls in a row (~30 s apart) is reported. On a healthy
+# board it is asked this often instead, which catches threads stuck for other
+# reasons at almost no cost.
+STUCK_SWEEP_INTERVAL_S = 600.0
+# Bounds on one STUCK reply: the daemon caps itself at 48 lines in 4 KB; these
+# are the gateway's own limits for a broken or hostile peer.
+MAX_STUCK_LINES = 64
+MAX_STUCK_RESPONSE_BYTES = 8192
+STUCK_READ_TIMEOUT_S = 3.0
 
 BUNDLED_BINARY_PATH = Path(__file__).resolve().parent / "assets" / "rp-telemetry-armv7"
 
@@ -244,6 +273,26 @@ class HostMetrics:
     # 1.4.0+). A regulated output rather than the board's +5 V input, sampled
     # once per poll: it shows slow rail drift, never brief droops.
     vccaux_v: float | None = None
+    # The SD-card write probe (daemon 1.5.0+): seconds the current probe has
+    # been waiting (0 when idle), seconds since one last completed, how long
+    # the last one took, and the errno of the last one when it failed.
+    storage_busy_s: float | None = None
+    storage_age_s: float | None = None
+    storage_probe_ms: float | None = None
+    storage_errno: int | None = None
+
+    @property
+    def storage_stalled(self) -> bool:
+        """True when the SD card has stopped completing writes, or failed one.
+
+        False for a daemon too old to probe: no report is not a stall.
+        """
+        if self.storage_errno is not None:
+            return True
+        return (
+            self.storage_busy_s is not None
+            and self.storage_busy_s >= STORAGE_STALL_AFTER_S
+        )
 
     @property
     def mem_used_percent(self) -> float | None:
@@ -376,6 +425,22 @@ _METRIC_PARSERS: dict[str, tuple[str, Any]] = {
         "vccaux_v",
         lambda raw: _bounded_float(raw, MIN_PLAUSIBLE_RAIL_V, MAX_PLAUSIBLE_RAIL_V),
     ),
+    "stor_busy": (
+        "storage_busy_s",
+        lambda raw: _bounded_float(raw, 0.0, MAX_PLAUSIBLE_UPTIME_S),
+    ),
+    "stor_age": (
+        "storage_age_s",
+        lambda raw: _bounded_float(raw, 0.0, MAX_PLAUSIBLE_UPTIME_S),
+    ),
+    "stor_ms": (
+        "storage_probe_ms",
+        lambda raw: _bounded_float(raw, 0.0, MAX_PLAUSIBLE_PROBE_MS),
+    ),
+    "stor_err": (
+        "storage_errno",
+        lambda raw: _bounded_int(raw, 1, MAX_PLAUSIBLE_ERRNO),
+    ),
 }
 
 
@@ -419,6 +484,86 @@ def parse_version_line(line: str) -> str | None:
     if len(parts) == 3 and parts[0] == PROTOCOL_ID and parts[1] == "VERSION":
         return parts[2]
     return None
+
+
+@dataclass(frozen=True)
+class StuckThread:
+    """One thread the daemon found in state D (uninterruptible sleep)."""
+
+    pid: int
+    tid: int
+    # Clock ticks after boot the thread started: a reused tid is a different
+    # thread, so this is part of its identity.
+    start_ticks: int
+    comm: str
+    process: str
+    # The kernel function it waits in. These boards' kernels have no
+    # /proc/<tid>/stack, so this is the whole of the kernel-side evidence.
+    wchan: str
+
+    @property
+    def identity(self) -> tuple[int, int, int]:
+        return (self.pid, self.tid, self.start_ticks)
+
+    def describe(self) -> str:
+        name = self.comm if self.comm == self.process else f"{self.process}/{self.comm}"
+        return f"{name} in {self.wchan}"
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "pid": self.pid,
+            "tid": self.tid,
+            "comm": self.comm,
+            "process": self.process,
+            "wchan": self.wchan,
+        }
+
+
+@dataclass(frozen=True)
+class StuckReport:
+    """A STUCK reply: every D-state thread, at most MAX_STUCK_LINES listed."""
+
+    total: int
+    threads: tuple[StuckThread, ...]
+
+
+def parse_stuck_response(text: str) -> StuckReport | None:
+    """Parse a STUCK reply. None unless it arrived whole, header to footer.
+
+    A list cut short would make the gateway think threads had come unstuck, so
+    a reply without its footer is discarded rather than half-used. A malformed
+    thread line is skipped on its own.
+    """
+    lines = [line.strip() for line in (text or "").splitlines()]
+    lines = [line for line in lines if line]
+    if len(lines) < 2 or lines[-1] != f"{PROTOCOL_ID} END":
+        return None
+    head = lines[0].split()
+    if len(head) != 3 or head[0] != PROTOCOL_ID or head[1] != "STUCK":
+        return None
+    total = _bounded_int(head[2], 0, 1_000_000)
+    if total is None:
+        return None
+    threads: list[StuckThread] = []
+    for line in lines[1:-1][:MAX_STUCK_LINES]:
+        parts = line.split()
+        if len(parts) != 7 or parts[0] != "D":
+            continue
+        try:
+            pid, tid, start = int(parts[1]), int(parts[2]), int(parts[3])
+        except ValueError:
+            continue
+        threads.append(
+            StuckThread(
+                pid=pid,
+                tid=tid,
+                start_ticks=start,
+                comm=parts[4][:64],
+                process=parts[5][:64],
+                wchan=parts[6][:96],
+            )
+        )
+    return StuckReport(total=max(total, len(threads)), threads=tuple(threads))
 
 
 def _classify_exception(exc: BaseException) -> TelemetryReading:
@@ -516,6 +661,66 @@ async def read_version(
     except BaseException:  # noqa: BLE001 - version is informational
         return None
     return parse_version_line(line)
+
+
+async def _request_until_end(
+    host: str, port: int, command: bytes, *, connect_timeout: float
+) -> str:
+    """Send `command` and read lines up to the "RPT1 END" footer, bounded in
+    line count and bytes. Lines are capped at MAX_RESPONSE_BYTES each by the
+    stream limit, which raises on a longer one."""
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(host, port, limit=MAX_RESPONSE_BYTES),
+        timeout=connect_timeout,
+    )
+    lines: list[str] = []
+    try:
+        writer.write(command)
+        await writer.drain()
+        total = 0
+        while len(lines) < MAX_STUCK_LINES + 2:
+            raw = await reader.readline()
+            if not raw:
+                break
+            total += len(raw)
+            if total > MAX_STUCK_RESPONSE_BYTES:
+                break
+            line = raw.decode("ascii", "replace")
+            lines.append(line)
+            if line.strip() == f"{PROTOCOL_ID} END":
+                break
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except (OSError, asyncio.TimeoutError):
+            pass
+    return "".join(lines)
+
+
+async def read_stuck(
+    host: str,
+    port: int = DEFAULT_TELEMETRY_PORT,
+    *,
+    connect_timeout: float = CONNECT_TIMEOUT_S,
+    read_timeout: float = STUCK_READ_TIMEOUT_S,
+) -> StuckReport | None:
+    """One `STUCK` round trip. Never raises; None when unavailable or cut
+    short (including a daemon older than 1.5.0, which answers ERR COMMAND)."""
+    if not host:
+        return None
+    try:
+        text = await asyncio.wait_for(
+            _request_until_end(
+                host, port, b"STUCK\n", connect_timeout=connect_timeout
+            ),
+            timeout=connect_timeout + read_timeout,
+        )
+    except asyncio.CancelledError:
+        raise
+    except BaseException:  # noqa: BLE001 - evidence gathering must not raise
+        return None
+    return parse_stuck_response(text)
 
 
 def read_telemetry_sync(
@@ -641,6 +846,42 @@ class TelemetryEntry:
     # Why this device's temperature is not reaching InfluxDB, or None while it
     # is. Reported once per change rather than once per cycle.
     influx_skip_reason: str | None = None
+    # Storage-stall tracking (see _track_storage). Monitoring state only: it
+    # never decides what the cache shows, so it sits outside the mutation_seq
+    # discipline above.
+    storage_stalled: bool = False
+    storage_stalled_since: float | None = None
+    stuck_checked_at: float | None = None
+    # Identities (pid, tid, start) seen in state D on the previous STUCK check,
+    # and those already reported, so each stuck thread is reported once.
+    stuck_previous: frozenset = frozenset()
+    stuck_reported: frozenset = frozenset()
+
+
+def _errno_name(code: int) -> str:
+    """A suffix naming a known storage errno (", EROFS: ..."), else empty.
+
+    Linux numbers, which the board uses: the gateway may run on Windows, whose
+    errno table differs, so the common storage ones are spelled out here.
+    """
+    names = {
+        5: "EIO: input/output error",
+        13: "EACCES: permission denied",
+        28: "ENOSPC: no space left on device",
+        30: "EROFS: read-only file system",
+        122: "EDQUOT: disk quota exceeded",
+    }
+    name = names.get(code)
+    return f", {name}" if name else ""
+
+
+def _format_duration(seconds: float) -> str:
+    seconds = max(0.0, seconds)
+    if seconds < 120:
+        return f"{seconds:.0f} s"
+    if seconds < 7200:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
 
 
 def _quantize(value: float | None, step: float) -> float | None:
@@ -673,6 +914,9 @@ def _metrics_signature(metrics: HostMetrics) -> tuple:
             102400.0,
         ),
         _quantize(metrics.vccaux_v, 0.01),
+        # A stall starting or ending is pushed at once; the seconds it has
+        # lasted are not, or a stalled board would push on every poll.
+        metrics.storage_stalled,
     )
 
 
@@ -710,10 +954,12 @@ class RpTelemetryManager:
         influx_writer: InfluxLineWriter | None = None,
         read_fn: Callable[..., Awaitable[TelemetryReading]] = read_telemetry,
         version_fn: Callable[..., Awaitable[str | None]] = read_version,
+        stuck_fn: Callable[..., Awaitable[StuckReport | None]] = read_stuck,
         connection_factory: Any | None = None,
         port: int = DEFAULT_TELEMETRY_PORT,
         poll_interval_s: float = POLL_INTERVAL_S,
         stale_after_s: float = STALE_AFTER_S,
+        stuck_sweep_interval_s: float = STUCK_SWEEP_INTERVAL_S,
     ) -> None:
         self._device_provider = device_provider
         self._save_device = save_device
@@ -724,6 +970,8 @@ class RpTelemetryManager:
         self._influx_writer = influx_writer
         self._read_fn = read_fn
         self._version_fn = version_fn
+        self._stuck_fn = stuck_fn
+        self._stuck_sweep_interval_s = stuck_sweep_interval_s
         self._connection_factory = connection_factory
         self._port = port
         self._poll_interval_s = poll_interval_s
@@ -852,6 +1100,18 @@ class RpTelemetryManager:
                 "uptime_s": metrics.uptime_s,
                 "root_free_kb": metrics.root_free_kb,
                 "vccaux_v": metrics.vccaux_v,
+                "storage_busy_s": metrics.storage_busy_s,
+                "storage_age_s": metrics.storage_age_s,
+                "storage_probe_ms": metrics.storage_probe_ms,
+                "storage_errno": metrics.storage_errno,
+                # None for a daemon too old to probe, rather than a False that
+                # would claim the card was checked.
+                "storage_stalled": (
+                    None
+                    if metrics.storage_busy_s is None
+                    and metrics.storage_errno is None
+                    else metrics.storage_stalled
+                ),
             },
             "rp_telemetry": {
                 "state": state,
@@ -1053,13 +1313,148 @@ class RpTelemetryManager:
                             entry.version_probe_failures >= VERSION_PROBE_ATTEMPTS
                         )
 
-        return self._apply_reading(
+        sample = self._apply_reading(
             device,
             reading,
             version,
             expect_seq=expect_seq,
             installed=installed,
             version_probed=probed,
+        )
+        if reading.state == STATE_RUNNING and reading.metrics is not None:
+            await self._track_storage(device, key, host, reading.metrics)
+        return sample
+
+    # --- storage stalls ----------------------------------------------------
+
+    async def _track_storage(
+        self, device: Any, key: str, host: str, metrics: HostMetrics
+    ) -> None:
+        """Report a storage stall starting and ending, and threads stuck in it.
+
+        Each is logged once per transition (and so lands on the board timeline
+        once), never once per poll. STUCK is asked on every poll while the
+        board is stalled and every STUCK_SWEEP_INTERVAL_S otherwise.
+        """
+        if metrics.storage_busy_s is None and metrics.storage_errno is None:
+            return  # a daemon too old to probe the card
+        now = time.time()
+        stalled = metrics.storage_stalled
+        with self._lock:
+            entry = self._entry(key)
+            was_stalled = entry.storage_stalled
+            since = entry.storage_stalled_since
+            entry.storage_stalled = stalled
+            if stalled and not was_stalled:
+                entry.storage_stalled_since = now
+            elif not stalled:
+                entry.storage_stalled_since = None
+            due = (
+                stalled
+                or entry.stuck_checked_at is None
+                or now - entry.stuck_checked_at >= self._stuck_sweep_interval_s
+            )
+            if due:
+                entry.stuck_checked_at = now
+
+        if stalled and not was_stalled:
+            self._emit_storage_stalled(key, metrics)
+        elif was_stalled and not stalled:
+            self._emit_storage_recovered(key, metrics, now - since if since else None)
+
+        if not due:
+            return
+        report = await self._stuck_fn(
+            host,
+            self._port,
+            connect_timeout=CONNECT_TIMEOUT_S,
+            read_timeout=STUCK_READ_TIMEOUT_S,
+        )
+        if report is not None:
+            self._note_stuck(key, report, stalled)
+
+    def _emit_storage_stalled(self, key: str, metrics: HostMetrics) -> None:
+        details = {
+            "busy_s": metrics.storage_busy_s,
+            "last_write_age_s": metrics.storage_age_s,
+            "errno": metrics.storage_errno,
+            "load1": metrics.load1,
+        }
+        if metrics.storage_errno is not None:
+            message = (
+                "SD card write failed on the Red Pitaya "
+                f"(errno {metrics.storage_errno}"
+                f"{_errno_name(metrics.storage_errno)})."
+            )
+        else:
+            age = metrics.storage_age_s
+            message = (
+                "SD card writes have stopped on the Red Pitaya: the storage "
+                f"probe has waited {metrics.storage_busy_s:.0f} s"
+                + (f" (last completed write {age:.0f} s ago)" if age is not None else "")
+                + ". The board usually runs on for hours like this before the "
+                "watchdog resets it."
+            )
+        self._emit_log(logging.WARNING, "rp_storage_stalled", message, key, details)
+
+    def _emit_storage_recovered(
+        self, key: str, metrics: HostMetrics, lasted_s: float | None
+    ) -> None:
+        # The daemon restarts with the board, and its first probe succeeds --
+        # so a stall "ending" on a board whose uptime is shorter than the stall
+        # ended in a reset, not in the card recovering.
+        rebooted = (
+            lasted_s is not None
+            and metrics.uptime_s is not None
+            and metrics.uptime_s < lasted_s
+        )
+        lasted = "" if lasted_s is None else f" after about {_format_duration(lasted_s)}"
+        if rebooted:
+            message = f"The SD card stall ended with the board restarting{lasted}."
+        else:
+            message = f"SD card writes are completing again{lasted}."
+        self._emit_log(
+            logging.INFO,
+            "rp_storage_recovered",
+            message,
+            key,
+            {"lasted_s": lasted_s, "ended_by_reboot": rebooted},
+        )
+
+    def _note_stuck(self, key: str, report: StuckReport, stalled: bool) -> None:
+        """Report threads in state D on this check and the previous one.
+
+        Two checks in a row is the bar: a thread in D for a moment is an
+        ordinary disk wait. Each stuck thread is reported once; one that
+        recovers and sticks again is a new report.
+        """
+        current = {thread.identity: thread for thread in report.threads}
+        with self._lock:
+            entry = self._entry(key)
+            stuck_ids = set(current) & set(entry.stuck_previous)
+            new_ids = stuck_ids - set(entry.stuck_reported)
+            entry.stuck_previous = frozenset(current)
+            entry.stuck_reported = frozenset(stuck_ids)
+        if not new_ids:
+            return
+        stuck = sorted((current[i] for i in stuck_ids), key=lambda t: (t.pid, t.tid))
+        shown = ", ".join(thread.describe() for thread in stuck[:6])
+        more = f" and {len(stuck) - 6} more" if len(stuck) > 6 else ""
+        message = (
+            f"{len(stuck)} thread(s) stuck in the kernel on the Red Pitaya: "
+            f"{shown}{more}."
+        )
+        self._emit_log(
+            logging.WARNING,
+            "rp_stuck_threads",
+            message,
+            key,
+            {
+                "threads": [thread.as_dict() for thread in stuck[:30]],
+                "stuck_count": len(stuck),
+                "d_state_count": report.total,
+                "storage_stalled": stalled,
+            },
         )
 
     def _apply_reading(

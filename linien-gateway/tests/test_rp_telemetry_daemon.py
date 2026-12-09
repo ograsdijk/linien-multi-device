@@ -52,6 +52,7 @@ def daemon_binary(tmp_path_factory) -> Path:
             "-Wextra",
             "-std=c99",
             "-D_DEFAULT_SOURCE",
+            "-pthread",
             "-o",
             str(out),
             str(SOURCE),
@@ -170,7 +171,8 @@ class Daemon:
 
 @pytest.fixture
 def daemon(daemon_binary, tmp_path):
-    def start(iio_root: Path, proc_root: Path | None = None) -> Daemon:
+    def start(iio_root: Path, proc_root: Path | None = None,
+              storage_probe: str = "", storage_interval: int | None = None) -> Daemon:
         port = _free_port()
         command = [
             str(daemon_binary),
@@ -178,9 +180,15 @@ def daemon(daemon_binary, tmp_path):
             str(port),
             "--iio-root",
             str(iio_root),
+            # Off unless a test asks for it: the default path is on the real
+            # card (/var/lib/rp-telemetry), not somewhere a test should write.
+            "--storage-probe",
+            storage_probe,
         ]
         if proc_root is not None:
             command += ["--proc-root", str(proc_root)]
+        if storage_interval is not None:
+            command += ["--storage-interval", str(storage_interval)]
         process = subprocess.Popen(
             command,
             stdout=subprocess.PIPE,
@@ -201,8 +209,8 @@ def daemon(daemon_binary, tmp_path):
 
     started: list[Daemon] = []
 
-    def factory(iio_root, proc_root=None):
-        instance = start(iio_root, proc_root)
+    def factory(iio_root, proc_root=None, **kwargs):
+        instance = start(iio_root, proc_root, **kwargs)
         started.append(instance)
         return instance
 
@@ -798,3 +806,192 @@ def test_a_pl_only_board_with_the_rail_still_reports_an_error(daemon, tmp_path):
     server = daemon(root)
 
     assert server.request(b"STATUS\n") == b"RPT1 ERR XADC\n"
+
+
+# --- storage probe and STUCK (1.5.0) ----------------------------------------
+#
+# When the SD card stops completing writes, the probe thread blocks in the
+# kernel and the request path must keep answering. A FIFO stands in for the
+# stalled card: opening one for writing blocks until a reader appears, which
+# never happens here.
+
+
+def _request_all(server: Daemon, payload: bytes, timeout: float = 2.0) -> bytes:
+    """Read a multi-line reply to the end (the daemon closes after it)."""
+    with socket.create_connection(("127.0.0.1", server.port), timeout=timeout) as s:
+        s.settimeout(timeout)
+        s.sendall(payload)
+        chunks = []
+        while True:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+
+def _wait_for_metrics(server: Daemon, predicate, timeout: float = 5.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        metrics = _metrics(server.request(b"STATUS\n"))
+        if predicate(metrics) or time.monotonic() > deadline:
+            return metrics
+        time.sleep(0.2)
+
+
+def test_the_storage_probe_writes_and_reports(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    probe = tmp_path / "card" / "storage-probe"  # parent created by the daemon
+    server = daemon(root, storage_probe=str(probe), storage_interval=1)
+
+    metrics = _wait_for_metrics(server, lambda m: m.storage_age_s is not None)
+
+    assert metrics.storage_busy_s == 0.0
+    assert metrics.storage_age_s is not None and metrics.storage_age_s <= 2.0
+    assert metrics.storage_probe_ms is not None
+    assert metrics.storage_errno is None
+    assert metrics.storage_stalled is False
+    assert probe.read_text().strip().isdigit()
+
+
+def test_a_stalled_card_is_reported_while_requests_are_still_served(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    fifo = tmp_path / "stalled-card"
+    os.mkfifo(fifo)
+    server = daemon(root, storage_probe=str(fifo), storage_interval=1)
+
+    time.sleep(2.2)
+    started = time.monotonic()
+    metrics = _metrics(server.request(b"STATUS\n"))
+
+    # The probe has been waiting since startup and never completed...
+    assert metrics.storage_busy_s is not None and metrics.storage_busy_s >= 2.0
+    assert metrics.storage_age_s is None
+    # ...and the request did not wait for it.
+    assert time.monotonic() - started < 1.0
+    # STUCK still answers too.
+    assert _request_all(server, b"STUCK\n").startswith(b"RPT1 STUCK ")
+
+
+def test_a_failed_write_reports_its_errno(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    not_a_dir = tmp_path / "plain-file"
+    not_a_dir.write_text("")
+    server = daemon(root, storage_probe=str(not_a_dir / "probe"), storage_interval=1)
+
+    metrics = _wait_for_metrics(server, lambda m: m.storage_errno is not None)
+
+    assert metrics.storage_errno == 20  # ENOTDIR
+    assert metrics.storage_stalled is True
+
+
+def test_the_probe_can_be_turned_off(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    server = daemon(root)  # the fixture passes --storage-probe ""
+    response = server.request(b"STATUS\n")
+    assert b"stor_" not in response
+
+
+def test_a_bad_storage_interval_is_rejected(daemon_binary):
+    result = subprocess.run(
+        [str(daemon_binary), "--storage-interval", "0"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "invalid storage interval" in result.stderr
+
+
+def test_sigterm_stops_the_daemon_with_the_probe_blocked(daemon, tmp_path):
+    """The probe thread runs with SIGTERM blocked, so the signal reaches the
+    thread sitting in accept() -- even while the probe is stuck in the kernel."""
+    root, _ = make_iio_root(tmp_path)
+    fifo = tmp_path / "stalled-card"
+    os.mkfifo(fifo)
+    server = daemon(root, storage_probe=str(fifo), storage_interval=1)
+    time.sleep(0.5)
+
+    server.process.terminate()
+    assert server.process.wait(timeout=3) == 0
+
+
+def make_task(proc: Path, pid: int, tid: int, *, state: str, comm: str,
+              start: int = 5000, wchan: str | None = "io_schedule",
+              process_comm: str | None = None) -> None:
+    task = proc / str(pid) / "task" / str(tid)
+    task.mkdir(parents=True, exist_ok=True)
+    # The fields after ") " up to starttime, which is the 20th of them.
+    tail = [state] + ["0"] * 18 + [str(start)] + ["0"] * 20
+    (task / "stat").write_text(f"{tid} ({comm}) {' '.join(tail)}\n")
+    if wchan is not None:
+        (task / "wchan").write_text(wchan)
+    if process_comm is not None:
+        (proc / str(pid) / "comm").write_text(process_comm + "\n")
+
+
+def test_stuck_lists_threads_in_state_d(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    proc = make_proc_root(tmp_path)
+    make_task(proc, 412, 412, state="S", comm="python3", process_comm="python3")
+    make_task(proc, 412, 415, state="D", comm="python3", start=9031,
+              wchan="folio_wait_bit")
+    make_task(proc, 96, 96, state="D", comm="jbd2/mmcblk0p2", start=211,
+              wchan="jbd2_journal_commit_transaction",
+              process_comm="jbd2/mmcblk0p2")
+    # A comm with a space and a parenthesis, which stat does not escape.
+    make_task(proc, 700, 700, state="D", comm="odd (name)", start=1,
+              wchan=None, process_comm="odd (name)")
+    server = daemon(root, proc)
+
+    reply = _request_all(server, b"STUCK\n").decode()
+    report = rpt.parse_stuck_response(reply)
+
+    assert reply.endswith("RPT1 END\n")
+    assert report is not None and report.total == 3
+    by_tid = {thread.tid: thread for thread in report.threads}
+    assert set(by_tid) == {415, 96, 700}
+    assert by_tid[415].identity == (412, 415, 9031)
+    assert by_tid[415].process == "python3"
+    assert by_tid[415].wchan == "folio_wait_bit"
+    assert by_tid[96].wchan == "jbd2_journal_commit_transaction"
+    assert by_tid[700].comm == "odd_(name)"
+    assert by_tid[700].wchan == "?"
+
+
+def test_stuck_with_nothing_stuck(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    proc = make_proc_root(tmp_path)
+    make_task(proc, 1, 1, state="S", comm="systemd")
+    server = daemon(root, proc)
+    assert _request_all(server, b"STUCK\n") == b"RPT1 STUCK 0\nRPT1 END\n"
+
+
+def test_a_long_stuck_list_is_capped_but_counted(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path)
+    proc = make_proc_root(tmp_path)
+    for pid in range(100, 160):
+        make_task(proc, pid, pid, state="D", comm="kworker", wchan="io_schedule")
+    server = daemon(root, proc)
+
+    reply = _request_all(server, b"STUCK\n")
+    report = rpt.parse_stuck_response(reply.decode())
+
+    assert report is not None and report.total == 60
+    assert len(report.threads) == 48
+    assert len(reply) <= rpt.MAX_STUCK_RESPONSE_BYTES
+
+
+def test_status_with_every_key_still_fits_the_read_limit(daemon, tmp_path):
+    root, _ = make_iio_root(tmp_path, rail_raw="2458")
+    proc = make_proc_root(tmp_path)
+    not_a_dir = tmp_path / "plain-file"
+    not_a_dir.write_text("")
+    server = daemon(root, proc, storage_probe=str(not_a_dir / "p"),
+                    storage_interval=1)
+    server.request(b"STATUS\n")
+    (proc / "stat").write_text(PROC_STAT_LATER)
+    time.sleep(1.2)
+    response = server.request(b"STATUS\n")
+
+    assert b"cpu=" in response and b"stor_err=" in response and b"vccaux=" in response
+    assert len(response) <= rpt.MAX_RESPONSE_BYTES
