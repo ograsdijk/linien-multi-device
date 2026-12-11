@@ -367,6 +367,17 @@ def test_the_journal_stops_after_fifteen_minutes():
     assert age(rpt.JOURNAL_STOPPED_AFTER_S) is True
 
 
+def test_a_journal_older_than_the_boot_is_not_a_stop():
+    """Just after a reset the newest journal file is the previous boot's,
+    until journald opens this boot's: hours old, but not a stop."""
+    just_booted = running("RPT1 50.0 uptime=25 jrnl_age=79560 jrnl_state=S\n")
+    assert just_booted.metrics.journal_stopped is False
+    board = Board(["RPT1 50.0 uptime=25 stor_busy=0 stor_age=5 jrnl_age=79560\n"])
+    manager, logs = make_manager(board)
+    poll(manager)
+    assert codes(logs) == []
+
+
 def test_garbled_journal_values_are_dropped_one_by_one():
     metrics = running(
         "RPT1 50.0 jrnl_age=-5 jrnl_state=SS jrnl_wchan=a;b cpu=3.0\n"

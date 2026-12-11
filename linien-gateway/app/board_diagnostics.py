@@ -103,8 +103,14 @@ JOURNALD_DROPIN_PATH = JOURNALD_DROPIN_DIR + "/99-linien-persistent.conf"
 JOURNAL_DIR = "/var/log/journal"
 
 # SD cards wear out and fill up, so the journal is capped rather than left to
-# journald's default of 10% of the filesystem. 32 MB is days of a quiet board.
-JOURNALD_DROPIN = "[Journal]\nStorage=persistent\nSystemMaxUse=32M\nSystemMaxFileSize=8M\n"
+# journald's default of 10% of the filesystem -- but not tightly. After a
+# watchdog reset journald renames the active file ("corrupted or uncleanly shut
+# down") and opens a new one; with the old 32 MB cap (four 8 MB files) already
+# full, it then deleted the renamed file at once, so every crash took
+# everything logged since the last rotation -- 8 to 30 hours -- with it, and
+# the journal looked as if it had stopped long before the reset. 512 MB keeps
+# weeks, leaves the renamed file readable, and is ~1-2 % of the cards.
+JOURNALD_DROPIN = "[Journal]\nStorage=persistent\nSystemMaxUse=512M\nSystemMaxFileSize=8M\n"
 
 RUNTIME_JOURNAL_DIR = "/run/log/journal"
 

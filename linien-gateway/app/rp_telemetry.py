@@ -313,11 +313,16 @@ class HostMetrics:
         """True when no journal file has been written for a while.
 
         False for a daemon too old to report it: no report is not a stop.
+        False too while the newest journal file is older than the board's
+        uptime: just after boot, before journald opens this boot's file, the
+        newest one is the previous boot's -- the reading is about that boot,
+        not a stop in this one.
         """
-        return (
-            self.journal_age_s is not None
-            and self.journal_age_s >= JOURNAL_STOPPED_AFTER_S
-        )
+        if self.journal_age_s is None:
+            return False
+        if self.uptime_s is not None and self.journal_age_s >= self.uptime_s:
+            return False
+        return self.journal_age_s >= JOURNAL_STOPPED_AFTER_S
 
     @property
     def storage_stalled(self) -> bool:

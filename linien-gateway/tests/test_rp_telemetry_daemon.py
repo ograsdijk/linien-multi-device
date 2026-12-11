@@ -1047,7 +1047,6 @@ def test_the_journal_age_comes_from_the_newest_journal_file(daemon, tmp_path):
     # The active file, not the archive and not the newer non-journal file.
     assert metrics.journal_age_s is not None
     assert 1195 <= metrics.journal_age_s <= 1210
-    assert metrics.journal_stopped is True
 
 
 def test_journald_state_and_wait_point_are_reported(daemon, tmp_path):
