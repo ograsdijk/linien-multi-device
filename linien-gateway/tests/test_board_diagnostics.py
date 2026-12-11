@@ -781,7 +781,8 @@ def test_the_written_config_is_the_capped_one():
 
     written = next(c for c in conn.commands if "tee" in c)
     assert "Storage=persistent" in written
-    assert "SystemMaxUse=32M" in written
+    assert "SystemMaxUse=512M" in written
+    assert "SystemMaxFileSize=8M" in written
     # No stray carriage returns: a CR makes every journald value invalid.
     assert "\\r" not in written
 

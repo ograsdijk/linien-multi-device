@@ -327,8 +327,10 @@ to read about.** Stock Red Pitaya images keep the journal in RAM: after a reset
 amount of collecting recovers it retroactively.
 
 `POST /api/devices/{key}/diagnostics/enable-persistent-log` writes a capped
-`Storage=persistent` journald drop-in (32 MB, 8 MB per file — these are SD
-cards), creates `/var/log/journal`, and restarts journald. The write is
+`Storage=persistent` journald drop-in (512 MB, 8 MB per file — these are SD
+cards, but not tighter: after a watchdog reset journald renames the unclean
+active file, and with a full cap it deletes it at once, taking everything since
+the last rotation with it; 32 MB did exactly that), creates `/var/log/journal`, and restarts journald. The write is
 checksum-verified and `sync`ed, with the same care the telemetry unit write
 earned on real hardware.
 
