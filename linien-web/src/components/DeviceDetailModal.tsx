@@ -21,6 +21,7 @@ import { resolveLockDisplay, resolveRelockTag } from '../features/locks/lockStat
 import { usePlotStream } from '../features/devices/usePlotStream';
 import { OverviewPlotPanel } from './OverviewPlotPanel';
 import { ThrottledStatusRow } from './ThrottledStatusRow';
+import { FastInputTag } from './FastInputTag';
 import { RpTemperatureLine } from './RpTemperatureLine';
 import type { TelemetryCommand } from './DeviceList';
 
@@ -161,6 +162,7 @@ export function DeviceDetailModal({
             />
           </div>
           <Group gap={6} align="center">
+            <FastInputTag deviceKey={device.key} />
             <div
               className={`device-tag status-${
                 status?.last_error

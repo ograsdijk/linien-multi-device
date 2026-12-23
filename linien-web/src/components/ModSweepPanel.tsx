@@ -1,5 +1,7 @@
 import { memo } from 'react';
 import { Divider, Group, Select, Stack, Switch, Tabs, Text } from '@mantine/core';
+import { fastInputLabel, isIn2Only } from '../features/devices/fastInput';
+import type { DeviceStatus } from '../types';
 import { DeferredNumberInput } from './DeferredNumberInput';
 import { SWEEP_SPEED_OPTIONS } from '../features/devices/sweepSpeed';
 
@@ -12,7 +14,7 @@ const DEMOD_MULTIPLIER_OPTIONS = [1, 2, 3, 4, 5].map((value) => ({
   value: String(value),
   label: `${value}f`,
 }));
-// Chain B on FAST IN 1 (2f server) can also pass the input level: multiplier 0 with
+// Chain B on chain A's input (2f server) can also pass the input level: multiplier 0 with
 // phase 0. The gateway shows it as the monitor.
 const DEMOD_MULTIPLIER_OPTIONS_WITH_DC = [
   { value: '0', label: 'DC (input level)' },
@@ -33,9 +35,14 @@ const toNumber = (value: unknown, fallback = 0) => {
 type ModSweepPanelProps = {
   params: Record<string, any>;
   onSetParam: (name: string, value: any, writeRegisters?: boolean) => void;
+  fastInput?: DeviceStatus['fast_input'];
 };
 
-export const ModSweepPanel = memo(function ModSweepPanel({ params, onSetParam }: ModSweepPanelProps) {
+export const ModSweepPanel = memo(function ModSweepPanel({
+  params,
+  onSetParam,
+  fastInput,
+}: ModSweepPanelProps) {
   const modulationFreq = typeof params.modulation_frequency === 'number'
     ? params.modulation_frequency / MHz
     : 0;
@@ -44,7 +51,8 @@ export const ModSweepPanel = memo(function ModSweepPanel({ params, onSetParam }:
     : 0;
   const pidOnly = Boolean(params.pid_only_mode);
   const dualChannel = Boolean(params.dual_channel);
-  // Chain B reads FAST IN 1 (2f server, outside dual-channel mode).
+  const inputLabel = fastInputLabel(fastInput);
+  // Chain B demodulates chain A's input (2f server, outside dual-channel mode).
   const fastBInput = !dualChannel && Number(params.fast_b_input ?? 0) === 1;
   const chainBActive = dualChannel || fastBInput;
   const modulationEnabled = modulationFreq > 0 && !pidOnly;
@@ -69,8 +77,9 @@ export const ModSweepPanel = memo(function ModSweepPanel({ params, onSetParam }:
       <Stack gap="xs">
         {!enabled && (
           <Text size="xs" c="dimmed">
-            Enable dual channel (or, on 2f gateware, chain B on FAST IN 1) to edit this
-            channel.
+            {isIn2Only(fastInput)
+              ? 'Turn on "Chain B demodulates FAST IN 2" (General) to edit this channel.'
+              : 'Enable dual channel (or, on 2f gateware, chain B on FAST IN 1) to edit this channel.'}
           </Text>
         )}
         <Select
@@ -238,7 +247,7 @@ export const ModSweepPanel = memo(function ModSweepPanel({ params, onSetParam }:
         <Tabs.List>
           <Tabs.Tab value="a">Demod A</Tabs.Tab>
           <Tabs.Tab value="b" disabled={!chainBActive}>
-            {fastBInput ? 'Demod B (FAST IN 1)' : 'Demod B'}
+            {fastBInput ? `Demod B (${inputLabel})` : 'Demod B'}
           </Tabs.Tab>
         </Tabs.List>
         <Tabs.Panel value="a" pt="xs">

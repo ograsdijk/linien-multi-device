@@ -1,5 +1,7 @@
 import { memo } from 'react';
 import { Group, Select, Slider, Stack, Switch, Text } from '@mantine/core';
+import { isIn2Only } from '../features/devices/fastInput';
+import type { DeviceStatus } from '../types';
 import { DeferredNumberInput } from './DeferredNumberInput';
 
 const ANALOG_OUT_V = 1.8 / ((2 ** 15) - 1);
@@ -23,11 +25,17 @@ const SLOW_CONTROL_OPTIONS = [
 type GeneralPanelProps = {
   params: Record<string, any>;
   onSetParam: (name: string, value: any, writeRegisters?: boolean) => void;
+  fastInput?: DeviceStatus['fast_input'];
 };
 
-export const GeneralPanel = memo(function GeneralPanel({ params, onSetParam }: GeneralPanelProps) {
+export const GeneralPanel = memo(function GeneralPanel({
+  params,
+  onSetParam,
+  fastInput,
+}: GeneralPanelProps) {
   const dual = Boolean(params.dual_channel);
-  // 2f gateware only (linien-server 2.1.0+2f): chain B can read FAST IN 1.
+  const in2Only = isIn2Only(fastInput);
+  // 2f gateware only (linien-server 2.1.0+2f): chain B can read chain A's input.
   const fastBSupported = Boolean(params.fast_b_input_supported);
   const fastBInput = Number(params.fast_b_input ?? 0) === 1;
   const pidOnly = Boolean(params.pid_only_mode);
@@ -43,16 +51,28 @@ export const GeneralPanel = memo(function GeneralPanel({ params, onSetParam }: G
       />
       <Switch
         label="Dual channel"
+        // Both chains read FAST IN 2 on this image, so there is no second input to
+        // mix in. Turning it off stays possible.
+        description={
+          in2Only ? 'Not useful on this board: both chains read FAST IN 2.' : undefined
+        }
+        disabled={in2Only && !dual}
         checked={dual}
         onChange={(event) => onSetParam('dual_channel', event.currentTarget.checked, true)}
       />
       {fastBSupported && (
         <Switch
-          label="Chain B reads FAST IN 1 (2f or DC level)"
+          label={
+            in2Only
+              ? 'Chain B demodulates FAST IN 2 (2f or DC level)'
+              : 'Chain B reads FAST IN 1 (2f or DC level)'
+          }
           description={
             dual
               ? 'Not available in dual-channel mode.'
-              : 'Chain B demodulates the same input as chain A (e.g. at 2f, or DC for the photodiode level) without adding to the error signal.'
+              : in2Only
+                ? 'On: chain B demodulates FAST IN 2, like chain A (e.g. at 2f, or DC for the photodiode level), without adding to the error signal. Off: chain B is the raw FAST IN 2 level, shown as the monitor.'
+                : 'Chain B demodulates the same input as chain A (e.g. at 2f, or DC for the photodiode level) without adding to the error signal.'
           }
           checked={fastBInput}
           disabled={dual}

@@ -13,6 +13,7 @@ import { ThrottledStatusRow } from './ThrottledStatusRow';
 import { resolveConnectionDisplay } from '../features/connection/connectionState';
 import { usePlotStream } from '../features/devices/usePlotStream';
 import { resolveLockDisplay } from '../features/locks/lockState';
+import { FastInputTag } from './FastInputTag';
 import { RpTemperatureLine } from './RpTemperatureLine';
 import { type DeviceStateEntry, useDeviceStateSlice } from '../state/deviceStatesStore';
 
@@ -135,6 +136,7 @@ export const DeviceOverviewCard = memo(function DeviceOverviewCard({
           />
         </div>
         <Group gap="xs" align="center">
+          <FastInputTag deviceKey={device.key} />
           <Text size="xs" c={connected ? lockDisplay.color : 'dimmed'}>
             {statusLabel}
           </Text>

@@ -207,6 +207,10 @@ export type RpMetrics = {
 };
 
 export type DeviceStatus = {
+  // linien-server version of the board, and the fast input chain A reads: 'in2' on
+  // the ADC2-only image. Null while disconnected or unreadable; older gateways omit them.
+  server_version?: string | null;
+  fast_input?: 'in1' | 'in2' | null;
   connected: boolean;
   connecting: boolean;
   last_error?: string | null;
