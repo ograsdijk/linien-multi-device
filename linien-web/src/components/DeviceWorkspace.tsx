@@ -581,6 +581,7 @@ export const DeviceWorkspace = memo(function DeviceWorkspace({
           <RightPanel
             deviceKey={device.key}
             params={state.params}
+            fastInput={state.status?.fast_input}
             onSetParam={setParam}
             onStartLock={handleStartLock}
             onStartAutolockSelection={startAutolockSelection}

@@ -25,6 +25,9 @@ from .parameters import MHZ_UNIT, VPP_UNIT, SimParameters
 logger = logging.getLogger(__name__)
 
 SERVER_VERSION = "2.1.0"
+SERVER_VERSION_2F = "2.1.0+2f"
+# The ADC2-only 2f image: only the version tells it apart from the normal one.
+SERVER_VERSION_2F_IN2 = "2.1.0+2f.np2.in2"
 
 
 class VirtualLinienControlService(rpyc.Service):
@@ -41,8 +44,18 @@ class VirtualLinienControlService(rpyc.Service):
         fsr_hz: float | None = None,
         jitter_v: float | None = None,
         fast_b_mux: bool = False,
+        in2_only: bool = False,
     ) -> None:
         super().__init__()
+        # The ADC2-only image is a 2f image.
+        fast_b_mux = fast_b_mux or in2_only
+        self.server_version = (
+            SERVER_VERSION_2F_IN2
+            if in2_only
+            else SERVER_VERSION_2F
+            if fast_b_mux
+            else SERVER_VERSION
+        )
         self.parameters = SimParameters(fast_b_mux=fast_b_mux)
         self.model = VirtualPdhModel(seed=seed)
         if linewidth_hz is not None:
@@ -166,7 +179,7 @@ class VirtualLinienControlService(rpyc.Service):
             self.parameters.unregister_remote_listeners(uuid)
 
     def exposed_get_server_version(self) -> str:
-        return SERVER_VERSION
+        return self.server_version
 
     def exposed_get_param(self, param_name: str) -> Any:
         return pack(getattr(self.parameters, param_name).value)

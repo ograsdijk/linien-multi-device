@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react';
 import { Button, Group, Select, Stack, Switch, Text } from '@mantine/core';
-import type { LockIndicatorConfig, LockIndicatorSnapshot } from '../types';
+import type { DeviceStatus, LockIndicatorConfig, LockIndicatorSnapshot } from '../types';
+import { isIn2Only } from '../features/devices/fastInput';
 import { toFiniteNumberOr, toRoundedIntOr } from '../utils/numberInput';
 import { DeferredNumberInput } from './DeferredNumberInput';
 
@@ -29,6 +30,7 @@ type LockIndicatorPanelProps = {
   error?: string | null;
   snapshot?: LockIndicatorSnapshot | null;
   onSaveConfig?: (config: LockIndicatorConfig) => Promise<void>;
+  fastInput?: DeviceStatus['fast_input'];
 };
 
 export const LockIndicatorPanel = memo(function LockIndicatorPanel({
@@ -37,7 +39,9 @@ export const LockIndicatorPanel = memo(function LockIndicatorPanel({
   error,
   snapshot,
   onSaveConfig,
+  fastInput,
 }: LockIndicatorPanelProps) {
+  const in2Only = isIn2Only(fastInput);
   const [draft, setDraft] = useState<LockIndicatorConfig>(
     config ?? DEFAULT_LOCK_INDICATOR_CONFIG
   );
@@ -88,7 +92,7 @@ export const LockIndicatorPanel = memo(function LockIndicatorPanel({
       {snapshot?.metrics?.monitor_check_skipped ? (
         <Text size="xs" c="orange">
           Monitor check skipped: it reads chain B, but chain B is not demodulated (Demod B at DC,
-          or chain B not on FAST IN 1).
+          or {in2Only ? '"Chain B demodulates FAST IN 2" is off' : 'chain B not on FAST IN 1'}).
         </Text>
       ) : null}
       <Switch
@@ -207,7 +211,11 @@ export const LockIndicatorPanel = memo(function LockIndicatorPanel({
       />
       <Select
         label="Monitor check reads"
-        description="Chain B: chain B demodulated at a harmonic (e.g. 2f) on a 2f server with chain B on FAST IN 1"
+        description={
+          in2Only
+            ? 'Chain B: chain B demodulated at a harmonic (e.g. 2f), with "Chain B demodulates FAST IN 2" on'
+            : 'Chain B: chain B demodulated at a harmonic (e.g. 2f) on a 2f server with chain B on FAST IN 1'
+        }
         data={[
           { value: 'monitor', label: 'Monitor signal' },
           { value: 'chain_b', label: 'Chain B (demodulated)' },

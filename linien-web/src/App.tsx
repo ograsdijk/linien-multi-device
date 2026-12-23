@@ -37,6 +37,7 @@ import type { Device } from './types';
 import { DeviceList, type DeviceSortMode } from './components/DeviceList';
 import { DeviceWorkspace } from './components/DeviceWorkspace';
 import { DeviceOverviewCard } from './components/DeviceOverviewCard';
+import { FastInputTag } from './components/FastInputTag';
 import { AppHeaderControls } from './components/AppHeaderControls';
 import { GroupModulationSummary } from './components/GroupModulationSummary';
 import { SimultaneousSweepModal } from './components/SimultaneousSweepModal';
@@ -908,6 +909,7 @@ export function App() {
                             </Text>
                           </div>
                           <Group gap="xs">
+                            <FastInputTag deviceKey={device.key} />
                             <ActionIcon
                               size="sm"
                               variant="subtle"

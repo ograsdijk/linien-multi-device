@@ -85,6 +85,7 @@ from .manual_lock_record import ADC_SCALE, build_acquisition_row, modulation_raw
 from .plot_processing import PlotState, V, build_plot_frame
 from .signal_stats import SignalStats, compute_signal_stats
 from .serializers import UNSERIALIZABLE, to_jsonable
+from .server_info import primary_fast_input
 from .stream import WebsocketManager
 
 # Sentinel for `_read_param_fast` to distinguish "cache miss" from a
@@ -562,6 +563,9 @@ class DeviceSession:
         # server-side state route through this session, so the cache stays
         # authoritative.
         self._logging_active_cache: bool | None = None
+        # Version of the connected board's Linien server (None while disconnected or
+        # unreadable); see app/server_info.py.
+        self._server_version: str | None = None
         # PDH discriminator slope (error plot-units per MHz) from the last
         # auto-lock scan. Slowly-varying calibration; combined with the live
         # per-frame error_std_v it yields the in-loop lock error in MHz. Reset
@@ -1487,7 +1491,10 @@ class DeviceSession:
                     "lock_indicator": self.lock_indicator.get_config(),
                 }
             acquisition.linien_config = build_linien_config(
-                self._read_param_fast, captured_at_stage=stage, gateway=gateway
+                self._read_param_fast,
+                captured_at_stage=stage,
+                gateway=gateway,
+                server_version=self._server_version,
             )
         except Exception:  # noqa: BLE001 - the record is still worth keeping
             logger.warning(
@@ -2319,6 +2326,7 @@ class DeviceSession:
             self._last_auto_relock_state = None
             self._param_metadata_cache = None
             self._logging_active_cache = None
+            self._server_version = None
             self._discriminator_slope_v_per_mhz = None
             self._deferred_sweep_geometry = None
             thread_to_join = self._poll_thread
@@ -2424,6 +2432,7 @@ class DeviceSession:
                 self.plot_state = PlotState()
                 self._unlocked_geometry_by_frame = {}
                 with self._rpyc_lock:
+                    self._server_version = self._read_server_version_locked()
                     self._sanitize_parameters_on_connect()
                     self._seed_or_replay_persistent_settings_locked()
                     try:
@@ -2502,6 +2511,19 @@ class DeviceSession:
                 self._reset_connection_state(
                     last_error=str(exc), request_diagnosis=True
                 )
+
+    def _read_server_version_locked(self) -> str | None:
+        """The board's linien-server version, or None. Never fails a connect."""
+        try:
+            version = self.control.exposed_get_server_version()
+        except Exception:  # noqa: BLE001 - informational only
+            logger.warning(
+                "Reading the server version failed for device=%s",
+                self.device.key,
+                exc_info=True,
+            )
+            return None
+        return str(version) if version else None
 
     def start_server(self) -> None:
         self.connect_async(autostart_server=True)
@@ -3344,6 +3366,7 @@ class DeviceSession:
         logging_active: bool | None = None
         lock_value: bool | None = None
         psd_running: bool | None = None
+        server_version = self._server_version
         if self.connected:
             logging_active = self._logging_active_cache
             cached_lock = self._read_param_fast("lock")
@@ -3389,6 +3412,10 @@ class DeviceSession:
             "connected": self.connected,
             "connecting": self.connecting,
             "last_error": self.last_error,
+            # linien-server version, and the fast input chain A reads ("in1", or
+            # "in2" on the ADC2-only image); null while disconnected or unknown.
+            "server_version": server_version,
+            "fast_input": primary_fast_input(server_version),
             "last_plot": last_plot_timestamp,
             "logging_active": logging_active,
             "lock": lock_value,

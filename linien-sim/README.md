@@ -60,6 +60,15 @@ Chain B then sends `secondary_demod_signal` in place of `monitor_signal`. Its
 harmonics use the same rough approximation as dual-channel chain B; the DC level is
 the monitor model scaled by cos(phase).
 
+To simulate a board with the IN2-only 2f image (implies `--fast-b-mux`):
+
+```powershell
+linien-sim --in2-only
+```
+
+It differs only in the server version it reports (`2.1.0+2f.np2.in2`), which is how the
+gateway recognises the real image.
+
 ## Connect From Linien Web
 
 Add a normal device in the web UI:

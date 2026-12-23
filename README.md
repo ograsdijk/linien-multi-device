@@ -37,6 +37,14 @@ Linien laser-lock devices from one interface.
   `chain_b_mean_v` / `chain_b_std_v`. While chain B is not demodulated (Demod B at
   DC, chain B not on FAST IN 1) that check is skipped, not failed, so auto-relock does
   not relock a locked laser.
+- IN2-only boards: a special 2f image for a board with a broken FAST IN 1 reads FAST IN 2
+  wherever the normal image reads FAST IN 1 (`feature/adc2-only-image` in the
+  `ograsdijk/linien` fork). The gateway recognises it by the `in2` in its server
+  version (e.g. `2.1.0+2f.np2.in2`). The UI then shows an "IN2 only" tag and names
+  FAST IN 2 in the panels, and dual channel can't be turned on, because both chains read
+  the same input. REST `status()` and lock records carry `fast_input` (`in1` / `in2`,
+  null if unknown) and the server version. **Don't install the normal linien-server
+  package on such a board:** it brings back the image that reads the broken input.
 - Broadband PSD (power-spectral-density) noise-spectrum acquisition: a server-side
   measurement on locked devices, streamed live to a viewer and tailable over REST.
 - Connection-drop diagnosis: when a device drops, the gateway probes it out-of-band
@@ -556,13 +564,16 @@ settings, the controller (`p`, `i`, `d`, `target_slope_rising`, slow-PID setting
 `sweep_pause`), Linien's lock watching and autolock preferences, and `lock`.
 
 ```json
-{"schema_version": 1, "captured_at": 1793600000.1, "captured_at_stage": "pre_lock_command",
- "linien_client_version": "2.1.0", "units": "raw Linien parameter values (internal units)",
+{"schema_version": 2, "captured_at": 1793600000.1, "captured_at_stage": "pre_lock_command",
+ "linien_client_version": "2.1.0", "linien_server_version": "2.1.0+2f.np2",
+ "fast_input": "in1", "units": "raw Linien parameter values (internal units)",
  "parameters": {"modulation_frequency": 33554432, "p": 50, "...": "..."},
  "missing": [], "gateway": {"auto_lock_scan": {}, "lock_acceptance": {}, "lock_indicator": {}}}
 ```
 
-Parameters that do not exist or cannot be read are listed in `missing`; non-finite
+`linien_server_version` and `fast_input` (the input chain A reads) were added in
+`schema_version` 2; both are null when the version could not be read. Parameters that do
+not exist or cannot be read are listed in `missing`; non-finite
 values are stored as `null`. Plot buffers, histories, task/optimization/PSD state and
 credentials are never included. The converted columns (`modulation_frequency_hz`,
 `demod_phase_deg`, `signal_offset_volts`, `modulation_amplitude`, `pid_p/i/d`) remain
