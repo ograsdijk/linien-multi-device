@@ -2,5 +2,5 @@
 # source_sha256 is the hash of src/rp_telemetry.c as it was when the bundled
 # binary in linien-gateway/app/assets/ was built.
 version=1.6.0
-source_sha256=377ab6c19d0eaf44ddb858418e02ac33ab5f5200f5bf0401e2bf4ec6613ada96
+source_sha256=96df381d50d8026bc61cf4e4c48310b84d2d4be0e1de8ff99075aac2fc05295f
 backend=docker
