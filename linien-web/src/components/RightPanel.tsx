@@ -6,6 +6,7 @@ import type {
   AutoLockCalibrationResult,
   AutoLockScanResult,
   AutoLockScanSettings,
+  DeviceStatus,
   LockIndicatorConfig,
   LockIndicatorSnapshot,
   LockAcceptanceSettings,
@@ -64,6 +65,7 @@ const LOCKING_KEYS = [
 type RightPanelProps = {
   deviceKey: string;
   params: Record<string, any>;
+  fastInput?: DeviceStatus['fast_input'];
   onSetParam: (name: string, value: any, writeRegisters?: boolean) => void;
   onStartLock: () => void;
   onStartAutolockSelection: () => void;
@@ -126,13 +128,21 @@ export function RightPanel(props: RightPanelProps) {
         <Accordion.Item value="general">
           <Accordion.Control>General</Accordion.Control>
           <Accordion.Panel>
-            <GeneralPanel params={generalParams} onSetParam={props.onSetParam} />
+            <GeneralPanel
+              params={generalParams}
+              onSetParam={props.onSetParam}
+              fastInput={props.fastInput}
+            />
           </Accordion.Panel>
         </Accordion.Item>
         <Accordion.Item value="mod">
           <Accordion.Control>Modulation / Sweep</Accordion.Control>
           <Accordion.Panel>
-            <ModSweepPanel params={modSweepParams} onSetParam={props.onSetParam} />
+            <ModSweepPanel
+              params={modSweepParams}
+              onSetParam={props.onSetParam}
+              fastInput={props.fastInput}
+            />
           </Accordion.Panel>
         </Accordion.Item>
         <Accordion.Item value="optimization">
@@ -185,6 +195,7 @@ export function RightPanel(props: RightPanelProps) {
               error={props.lockIndicatorError}
               onSaveConfig={props.onSaveLockIndicatorConfig}
               snapshot={props.lockIndicatorSnapshot}
+              fastInput={props.fastInput}
             />
           </Accordion.Panel>
         </Accordion.Item>

@@ -236,6 +236,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Simulate a 2f server (linien-server 2.1.0+2f): chain B can read FAST IN 1.",
     )
+    parser.add_argument(
+        "--in2-only",
+        action="store_true",
+        help="Simulate a board with the ADC2-only 2f image, which reads FAST IN 2 "
+        "instead of FAST IN 1 (implies --fast-b-mux).",
+    )
     return parser
 
 
@@ -254,6 +260,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         fsr_hz=args.fsr_hz,
         jitter_v=args.jitter_v,
         fast_b_mux=args.fast_b_mux,
+        in2_only=args.in2_only,
     )
     service.start()
 

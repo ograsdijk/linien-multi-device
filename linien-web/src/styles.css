@@ -328,6 +328,13 @@ body {
   color: inherit;
 }
 
+.device-tag.fast-input-tag {
+  background: var(--tag-amber-bg);
+  border-color: var(--tag-amber-border);
+  color: var(--tag-amber-text);
+  white-space: nowrap;
+}
+
 .device-tag.status-connected {
   background: var(--tag-green-bg);
   border-color: var(--tag-green-border);

@@ -14,9 +14,11 @@ from typing import Any, Callable
 
 from .manual_lock_record import _json_safe
 from .serializers import UNSERIALIZABLE, to_jsonable
+from .server_info import primary_fast_input
 
 # Bumped whenever the snapshot's shape or the meaning of a key changes.
-LINIEN_CONFIG_SCHEMA_VERSION = 1
+# 2: added linien_server_version and fast_input.
+LINIEN_CONFIG_SCHEMA_VERSION = 2
 
 # Lock-relevant Linien parameters (names as in linien-server 2.x).
 LINIEN_CONFIG_PARAMETERS: tuple[str, ...] = (
@@ -39,7 +41,8 @@ LINIEN_CONFIG_PARAMETERS: tuple[str, ...] = (
     "invert_b",
     # Error-signal combination
     "dual_channel",
-    # 2f servers only: chain B reads FAST IN 1 (listed under `missing` on stock)
+    # 2f servers only: chain B reads chain A's input, `fast_input` below (listed
+    # under `missing` on stock)
     "fast_b_input",
     "channel_mixing",
     "offset_a",
@@ -98,6 +101,7 @@ def build_linien_config(
     *,
     captured_at_stage: str,
     gateway: dict[str, Any] | None = None,
+    server_version: str | None = None,
 ) -> dict[str, Any]:
     """The snapshot dict. ``read(name, default)`` returns a parameter's value
     or ``default`` when it does not exist or cannot be read; such parameters
@@ -123,6 +127,10 @@ def build_linien_config(
         "captured_at": time.time(),
         "captured_at_stage": captured_at_stage,
         "linien_client_version": _linien_client_version(),
+        # The board's server, and the fast input chain A reads: "in1", or "in2" on
+        # the ADC2-only image (null when the version could not be read).
+        "linien_server_version": server_version,
+        "fast_input": primary_fast_input(server_version),
         "units": "raw Linien parameter values (internal units)",
         "parameters": parameters,
         "missing": missing,
