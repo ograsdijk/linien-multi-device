@@ -53,7 +53,12 @@ export type BoardEventKind =
   | 'persistent_log_enabled'
   | 'reset_cause_cleared'
   | 'stuck_capture_installed'
-  | 'stuck_capture_removed';
+  | 'stuck_capture_removed'
+  | 'storage_stalled'
+  | 'storage_recovered'
+  | 'stuck_threads'
+  | 'journal_stopped'
+  | 'journal_resumed';
 
 export type BoardEvent = {
   ts: number;
@@ -179,6 +184,26 @@ export type RpMetrics = {
    * per poll: shows slow drift and board-to-board differences, not droops.
    */
   vccaux_v?: number | null;
+  /**
+   * The SD-card write probe (daemon 1.5.0+): one small synced write a minute.
+   * `storage_busy_s` is how long the current write has waited (0 when idle);
+   * `storage_stalled` is the gateway's verdict, and null for a daemon too old
+   * to probe -- not a claim that the card is fine.
+   */
+  storage_busy_s?: number | null;
+  storage_age_s?: number | null;
+  storage_probe_ms?: number | null;
+  storage_errno?: number | null;
+  storage_stalled?: boolean | null;
+  /**
+   * The journal (daemon 1.6.0+): seconds since a journal file was last
+   * written, the gateway's verdict (null for a daemon too old to look), and
+   * journald's process state and kernel wait point.
+   */
+  journal_age_s?: number | null;
+  journal_stopped?: boolean | null;
+  journald_state?: string | null;
+  journald_wchan?: string | null;
 };
 
 export type DeviceStatus = {

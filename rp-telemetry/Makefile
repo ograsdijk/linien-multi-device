@@ -10,13 +10,13 @@
 # Red Pitaya image the board runs.
 
 CC      ?= cc
-CFLAGS  ?= -O2 -Wall -Wextra -std=c99 -D_DEFAULT_SOURCE
+CFLAGS  ?= -O2 -Wall -Wextra -std=c99 -D_DEFAULT_SOURCE -pthread
 SRC      = src/rp_telemetry.c
 BUILD    = build
 
 ARM_CC     ?= arm-linux-gnueabihf-gcc
 ARM_CFLAGS ?= -O2 -Wall -Wextra -std=c99 -D_DEFAULT_SOURCE \
-              -march=armv7-a -mfpu=neon -mfloat-abi=hard -static
+              -march=armv7-a -mfpu=neon -mfloat-abi=hard -static -pthread
 
 # Where the gateway looks for the binary it deploys.
 BUNDLE_DIR = ../linien-gateway/app/assets

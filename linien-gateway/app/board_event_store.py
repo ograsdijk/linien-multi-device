@@ -47,6 +47,15 @@ KIND_PERSISTENT_LOG_ENABLED = "persistent_log_enabled"
 KIND_RESET_CAUSE_CLEARED = "reset_cause_cleared"
 KIND_STUCK_CAPTURE_INSTALLED = "stuck_capture_installed"
 KIND_STUCK_CAPTURE_REMOVED = "stuck_capture_removed"
+# From rp-telemetry 1.5.0, over the network: the SD card stopped completing
+# writes (or failed one), started again, and threads found stuck in state D.
+KIND_STORAGE_STALLED = "storage_stalled"
+KIND_STORAGE_RECOVERED = "storage_recovered"
+KIND_STUCK_THREADS = "stuck_threads"
+# From rp-telemetry 1.6.0: no journal file written for a while, and written
+# again (or the board restarted).
+KIND_JOURNAL_STOPPED = "journal_stopped"
+KIND_JOURNAL_RESUMED = "journal_resumed"
 
 DEFAULT_MAX_PER_DEVICE = 200
 DEFAULT_MAX_AGE_S = 30.0 * 24.0 * 60.0 * 60.0

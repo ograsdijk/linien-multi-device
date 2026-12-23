@@ -12,5 +12,11 @@ linien-gateway/app/assets/rp-telemetry-armv7 binary
 # part of each recipe command. rp-telemetry/build-arm.sh is documented in the
 # README as the way to build the ARM binary, from Git Bash included.
 *.sh text eol=lf
+
+# rp-telemetry/build-stamp.txt records the SHA-256 of the daemon source. A CRLF
+# checkout hashes differently from the committed file, so a stamp written on
+# Windows would fail the freshness check in CI.
+*.c text eol=lf
+
 Makefile text eol=lf
 **/Makefile text eol=lf

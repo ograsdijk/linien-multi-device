@@ -184,7 +184,7 @@ export function DiagnosticsModal({
         {offerPersistentLog ? (
           <Alert color="yellow" variant="light" title="This board keeps no logs">
             Its journal lives in RAM, so the next reset will again take the
-            explanation with it. Enabling persistent logs writes a capped 32 MB
+            explanation with it. Enabling persistent logs writes a capped 512 MB
             journal to the SD card, which is what makes the previous boot&rsquo;s log
             readable after a crash.
           </Alert>
